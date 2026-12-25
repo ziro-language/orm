@@ -88,6 +88,14 @@ List<Order> list = try orders.where("total > ${100}").load(Order::customer).all(
 List<Customer> all = try customers.load(Customer::orders).all();
 ```
 
+Check it before you use it, since it is also null when there is no such row:
+
+```zi
+foreach (list as o) {
+    if (o.customer != null) Console::printLine(o.customer.name);
+}
+```
+
 `Order::customer` is the field itself, so a wrong name does not compile. A second `load` can go on from the first: `customers.load(Customer::orders).load(Order::products)`.
 
 | Label | For | Read with |

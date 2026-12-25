@@ -1,0 +1,55 @@
+import Std.Db.Queryable;
+
+/// Writes a class for a table that exists, so that you do not type it. Run it once, put the text in a file, and it is
+/// yours to change: nothing generates it again.
+public class ClassWriter {
+    /// The class's source. Relations are yours to add: the table does not say what you want to call them.
+    ///
+    /// ```zi
+    /// Console::printLine(try ClassWriter::write(db, "order_items", "OrderItem"));
+    /// ```
+    public static fn write(Queryable db, string table, string name): Result<string> {
+        List<TableColumn> columns = try Dialects::of(db.kind()).columnsOf(db, table);
+        if (columns.length() == 0) return Err(new OrmError("there is no table '" + table + "' in the database"));
+        List<string> labels = [];
+        List<string> times = [];
+        List<string> lines = [];
+        if (Names::snake(name) != table) ClassWriter::once(labels, "TableName");
+        foreach (columns as c) {
+            string field = Names::camel(c.name);
+            var string line = "    ";
+            if (c.isKey && field != "id") { line = line + "@Key "; ClassWriter::once(labels, "Key"); }
+            if (c.generated) { line = line + "@Generated "; ClassWriter::once(labels, "Generated"); }
+            if (Names::snake(field) != c.name) { line = line + "@Column(\"" + c.name + "\") "; ClassWriter::once(labels, "Column"); }
+            if (c.type == "Date" || c.type == "DateTime") ClassWriter::once(times, c.type);
+            line = line + "public ";
+            if (!c.isKey && !c.generated) line = line + "var ";
+            if (c.nullable || c.generated) line = line + c.type + "? " + field + ";";
+            else line = line + c.type + " " + field + " = " + ClassWriter::startOf(c.type) + ";";
+            lines.push(line);
+        }
+        var string out = "";
+        if (labels.length() > 0) out = out + ClassWriter::importOf("Orm", labels);
+        if (times.length() > 0) out = out + ClassWriter::importOf("Std.Time", times);
+        if (out != "") out = out + "\n";
+        if (labels.contains("TableName")) out = out + "@TableName(\"" + table + "\")\n";
+        return Ok(out + "public class " + name + " {\n" + String::join(lines, "\n") + "\n}\n");
+    }
+
+    static fn once(List<string> list, string item): void { if (!list.contains(item)) list.push(item); }
+
+    static fn importOf(string from, List<string> names): string {
+        if (names.length() == 1) return "import " + from + "." + names.get(0) + ";\n";
+        return "import " + from + ".{" + String::join(names.sorted(fn(a, b) => a.compare(b)), ", ") + "};\n";
+    }
+
+    static fn startOf(string type): string {
+        if (type == "string") return "\"\"";
+        if (type == "bool") return "false";
+        if (type == "float") return "0.0";
+        if (type == "Bytes") return "new Bytes(0)";
+        if (type == "Date") return "new Date(1970, 1, 1)";
+        if (type == "DateTime") return "DateTime::fromTimestamp(0)";
+        return "0";
+    }
+}

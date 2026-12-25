@@ -1,0 +1,8 @@
+# The tests that need a server. A project of their own, so that the package itself does not depend on a driver.
+[package]
+name = "orm-database-tests"
+version = "0.1.0"
+
+[dependencies]
+orm = { path = "..", allow = ["files"] }
+mysql = { git = "https://github.com/ziro-language/mysql", version = "0.2.0", allow = ["network", "files"] }

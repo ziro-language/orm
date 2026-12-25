@@ -1,0 +1,148 @@
+import Std.Db.{Exec, NotFound, Queryable, Sql};
+import Std.Reflect.{Field, FieldInfo, Type, Value, ValueKind};
+
+/// The rows of one table as objects of a class. Each method's comment shows the SQL it runs; db.logQueries() writes
+/// every statement as it runs.
+///
+/// ```zi
+/// @TableName("users")
+/// class User {
+///     public int id = 0;
+///     public var string name = "";
+///     public var string? city;
+///     @HasMany("customer_id") public List<Order>? orders;
+/// }
+///
+/// Table<User> users = new Table<User>(db);
+/// User? ada = try users.where("email = ${email}").first();
+/// ```
+///
+/// Inside db.transaction, make it from the tx: new Table<User>(tx).
+public class Table<T> {
+    Queryable db;
+    Dialect dialect;
+    Shape shape;
+
+    public constructor(Queryable db) {
+        this.db = db;
+        this.dialect = Dialects::of(db.kind());
+        this.shape = Shape::of<T>(this.dialect);
+    }
+
+    fn rows(): Selection<T> { return new Selection<T>(this.db, this.dialect, this.shape); }
+
+    /// The rows for which the condition holds, written as SQL with the database's column names:
+    /// where("city = ${city} AND age >= ${18}") is SELECT ... WHERE (city = ? AND age >= ?).
+    public fn where(Sql condition): Selection<T> { return this.rows().where(condition); }
+
+    /// Every row, in this order: orderBy("name") is SELECT ... ORDER BY name.
+    public fn orderBy(Sql order): Selection<T> { return this.rows().orderBy(order); }
+
+    /// Every row, with a relation read as well; see Selection.load for the SQL.
+    public fn load<O, R>(Field<O, R> relation): Selection<T> { return this.rows().load(relation); }
+
+    /// Every row: SELECT id, name, ... FROM users
+    public fn all(): Result<List<T>> { return this.rows().all(); }
+
+    /// The row with that key, or null: SELECT ... WHERE (id = 5) LIMIT 1
+    public fn find<K>(K id): Result<T?> { return this.rows().find(id); }
+
+    /// The row with that key, or a NotFound error, which the package web answers with 404.
+    public fn findOrFail<K>(K id): Result<T> { return this.rows().findOrFail(id); }
+
+    /// How many rows there are: SELECT COUNT(*) FROM users
+    public fn count(): Result<int> { return this.rows().count(); }
+
+    /// One page of every row, in the order of the key; see Selection.page.
+    public fn page(int number, int size): Result<Page<T>> { return this.rows().page(number, size); }
+
+    /// Stores an object: insert when its key is 0 or null, update otherwise. For a key that the database counts; with
+    /// another kind of key, say insert or update yourself. Objects in relation fields are not stored with it.
+    public fn save(T object): Result<void> {
+        Value key = Type::values(object).get(this.shape.key.field) ?? Value::nullValue();
+        if (!key.isNull() && key.kind() != ValueKind::INT) {
+            return Err(new OrmError("save cannot tell a new " + Names::last(this.shape.type) + " from a stored one, because its key is not an int; use insert or update"));
+        }
+        if (Keys::isUnset(key)) return this.insert(object);
+        return this.update(object);
+    }
+
+    /// INSERT INTO users (name, city) VALUES ('Ada', 'Lagos'), then the key the database counted goes into the object. A
+    /// key that is set already is written as it is; fields marked @Generated are not written.
+    public fn insert(T object): Result<void> {
+        Map<string, Value> values = Type::values(object);
+        List<string> columns = [];
+        List<Value> written = [];
+        var bool counted = false;
+        foreach (this.shape.columns as c) {
+            Value v = values.get(c.field) ?? Value::nullValue();
+            if (c.field == this.shape.key.field && Keys::isUnset(v)) { counted = true; continue; }
+            if (c.generated) continue;
+            columns.push(this.dialect.quote(c.column));
+            written.push(v);
+        }
+        Sql q = Sql::raw("INSERT INTO " + this.shape.quoted);
+        if (columns.length() == 0) q.append(Sql::raw(this.dialect.emptyInsert()));
+        else q.append(Sql::raw(" (" + String::join(columns, ", ") + ") VALUES (")).append("${written})");
+        Exec done = try this.db.execute(q);
+        if (counted && done.lastInsertId != 0) {
+            Map<string, Value> key = new Map<string, Value>();
+            key.set(this.shape.key.field, Value::int(done.lastInsertId));
+            return Type::assign<T>(object, key);
+        }
+        return Ok();
+    }
+
+    /// Writes every column but the key and those marked @Generated: UPDATE users SET name = 'Ada', city = 'Lagos'
+    /// WHERE id = 5. A NotFound error when there is no such row. To write only some columns, use where(...).set(...).
+    public fn update(T object): Result<void> {
+        Map<string, Value> values = Type::values(object);
+        Value key = values.get(this.shape.key.field) ?? Value::nullValue();
+        Sql q = Sql::raw("UPDATE " + this.shape.quoted + " SET ");
+        var string comma = "";
+        foreach (this.shape.columns as c) {
+            if (c.generated || c.field == this.shape.key.field) continue;
+            Value v = values.get(c.field) ?? Value::nullValue();
+            q.append(Sql::raw(comma + this.dialect.quote(c.column) + " = ")).append("${v}");
+            comma = ", ";
+        }
+        if (comma == "") return Ok();
+        q.append(Sql::raw(" WHERE " + this.dialect.quote(this.shape.key.column) + " = ")).append("${key}");
+        Exec done = try this.db.execute(q);
+        if (done.affectedRows == 0) return Err(new NotFound("${this.shape.table} has no row with ${this.shape.key.column} ${key}"));
+        return Ok();
+    }
+
+    /// DELETE FROM users WHERE id = 5. A row that is gone already is no error.
+    public fn delete(T object): Result<void> {
+        Value key = Type::values(object).get(this.shape.key.field) ?? Value::nullValue();
+        Sql q = Sql::raw("DELETE FROM " + this.shape.quoted + " WHERE " + this.dialect.quote(this.shape.key.column) + " = ");
+        try this.db.execute(q.append("${key}"));
+        return Ok();
+    }
+
+    /// Compares the class with its table in the database and gives an error that names every difference that would
+    /// bite: a missing column, a type that does not fit, a column that may be null where the field may not, a column
+    /// that must have a value and has no field. For the start of a program during development.
+    public fn check(): Result<void> {
+        List<TableColumn> found = try this.dialect.columnsOf(this.db, this.shape.table);
+        if (found.length() == 0) return Err(new OrmError("the class " + this.shape.type + " has no table: there is no '" + this.shape.table + "' in the database"));
+        List<string> problems = [];
+        foreach (this.shape.columns as c) {
+            var TableColumn? column = null;
+            foreach (found as one) { if (one.name == c.column) column = one; }
+            string field = "the field " + c.field + " (" + c.type + ")";
+            if (column == null) { problems.push(field + " has no column '" + c.column + "'"); continue; }
+            string native = "'" + column.name + "' (" + column.nativeType + ")";
+            if (!TypeNames::fits(c.type, column.type)) problems.push(field + " does not fit the column " + native);
+            if (column.nullable && !c.type.endsWith("?")) problems.push(field + " cannot be null, and the column " + native + " can");
+        }
+        foreach (found as one) {
+            var bool known = one.nullable || one.hasDefault;
+            foreach (this.shape.columns as c) { if (c.column == one.name) known = true; }
+            if (!known) problems.push("the column '" + one.name + "' (" + one.nativeType + ") must have a value, and the class has no field for it");
+        }
+        if (problems.length() == 0) return Ok();
+        return Err(new OrmError("the class " + this.shape.type + " does not match the table '" + this.shape.table + "':\n  " + String::join(problems, "\n  ")));
+    }
+}

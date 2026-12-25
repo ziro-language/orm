@@ -1,0 +1,33 @@
+import ClassWriter;
+import Migrations;
+import Names;
+import Query;
+import Std.Test.assertEquals;
+
+@Test
+fn namesTurnIntoColumns(): void {
+    assertEquals("created_at", Names::snake("createdAt"));
+    assertEquals("user_id", Names::snake("userID"));
+    assertEquals("order_item", Names::snake("OrderItem"));
+    assertEquals("http_code", Names::snake("HTTPCode"));
+    assertEquals("line2", Names::snake("line2"));
+    assertEquals("createdAt", Names::camel("created_at"));
+}
+
+@Test
+fn aFileSplitsIntoStatements(): void {
+    string text = "-- first; not yet\nCREATE TABLE a (note TEXT DEFAULT 'x;\\'y');\n/* ; */ INSERT INTO a VALUES (';', \"it's\"); # end;\n\n";
+    List<string> parts = Migrations::statementsOf(text);
+    assertEquals(2, parts.length());
+    assertEquals("/* ; */ INSERT INTO a VALUES (';', \"it's\")", parts.get(1));
+}
+
+@Test
+fn aQueryGrows(): void {
+    Query q = new Query("SELECT * FROM products");
+    assertEquals("SELECT * FROM products", q.sql().text());
+    string city = "Kano";
+    q.append("ORDER BY price").and("city = ${city}").and("price < ${10} OR price IS NULL");
+    assertEquals("SELECT * FROM products WHERE (city = ?) AND (price < ? OR price IS NULL) ORDER BY price", q.sql().text());
+    assertEquals(2, q.sql().parameters().length());
+}

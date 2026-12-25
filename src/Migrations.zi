@@ -1,0 +1,115 @@
+import Std.Db.{Db, Queryable, Rows, Sql, Tx};
+import Std.Io.{Directory, File, Path};
+
+/// Changes to the database's tables, kept as SQL files in a folder and each run once: 001_create_users.sql,
+/// 002_add_city.sql. The table migrations remembers which have run.
+public class Migrations {
+    /// Runs the files that have not run yet, in the order of their numbers, and gives their names. Safe when several
+    /// programs start at once: one runs them and the others wait.
+    ///
+    /// ```zi
+    /// foreach (try Migrations::run(db) as name) Console::printLine("ran " + name);
+    /// ```
+    ///
+    /// A file may hold several statements, each ended by ";". MySQL cannot undo a CREATE or ALTER, so when a statement
+    /// fails, those before it in the file have happened; the error says which one it was.
+    public static fn run(Db db, string folder = "migrations"): Result<List<string>> {
+        List<string> files = try Migrations::filesIn(folder);
+        List<string> ran = [];
+        // A transaction for its one connection, which the lock belongs to.
+        try db.transaction(fn(Tx tx) {
+            Dialect dialect = Dialects::of(tx.kind());
+            try dialect.lock(tx);
+            Result<void, Error> result = Migrations::runNew(tx, folder, files, ran);
+            try dialect.unlock(tx);
+            return result;
+        });
+        return Ok(ran);
+    }
+
+    static fn runNew(Queryable db, string folder, List<string> files, List<string> ran): Result<void, Error> {
+        try db.execute("CREATE TABLE IF NOT EXISTS migrations (name VARCHAR(200) PRIMARY KEY, ran_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
+        Set<string> known = new Set<string>();
+        Rows rows = try db.query("SELECT name FROM migrations");
+        foreach (rows.all() as row) known.add(row.at(0).toString());
+        foreach (files as name) {
+            if (known.has(name)) continue;
+            string text = try File::readText(Path::join(folder, name));
+            foreach (Migrations::statementsOf(text) as i => statement) {
+                match (db.execute(Sql::raw(statement))) {
+                    Ok(done) => {}
+                    Err(e) => { return Err(new OrmError("migration " + name + ", statement " + (i + 1).toString() + ": " + e.message())); }
+                }
+            }
+            try db.execute("INSERT INTO migrations (name) VALUES (${name})");
+            ran.push(name);
+        }
+        return Ok();
+    }
+
+    static fn filesIn(string folder): Result<List<string>, Error> {
+        List<string> names = [];
+        foreach (try Directory::files(folder) as name) {
+            if (!name.endsWith(".sql")) continue;
+            if (Migrations::numberOf(name) < 0) return Err(new OrmError("the migration " + name + " needs a number first, as in 001_" + name));
+            names.push(name);
+        }
+        List<string> sorted = names.sorted(fn(a, b) => Migrations::numberOf(a) - Migrations::numberOf(b));
+        foreach (1..sorted.length() as i) {
+            if (Migrations::numberOf(sorted.get(i - 1)) == Migrations::numberOf(sorted.get(i))) {
+                return Err(new OrmError("two migrations have the same number: " + sorted.get(i - 1) + " and " + sorted.get(i)));
+            }
+        }
+        return Ok(sorted);
+    }
+
+    static fn numberOf(string name): int {
+        var int n = -1;
+        foreach (0..name.byteLength() as i) {
+            int c = name.byteAt(i);
+            if (c < 48 || c > 57) break;
+            n = Int::max(n, 0) * 10 + (c - 48);
+        }
+        return n;
+    }
+
+    // The statements of a file: split at each ; that is in no text, quoted name or comment.
+    internal static fn statementsOf(string text): List<string> {
+        List<string> out = [];
+        var int start = 0;
+        var int i = 0;
+        var bool holds = false;
+        int end = text.byteLength();
+        while (i < end) {
+            int c = text.byteAt(i);
+            var int next = 0;
+            if (i + 1 < end) next = text.byteAt(i + 1);
+            // -- and # to the end of the line, /* to */.
+            if (c == 35 || (c == 45 && next == 45)) {
+                while (i < end && text.byteAt(i) != 10) i++;
+            } else if (c == 47 && next == 42) {
+                i += 2;
+                while (i < end && !(text.byteAt(i) == 42 && i + 1 < end && text.byteAt(i + 1) == 47)) i++;
+                i += 2;
+            } else if (c == 39 || c == 34 || c == 96) {
+                holds = true;
+                i++;
+                while (i < end && text.byteAt(i) != c) {
+                    if (text.byteAt(i) == 92 && c != 96) i++;
+                    i++;
+                }
+                i++;
+            } else if (c == 59) {
+                if (holds) out.push(text.byteSlice(start, i).trim());
+                i++;
+                start = i;
+                holds = false;
+            } else {
+                if (c > 32) holds = true;
+                i++;
+            }
+        }
+        if (holds) out.push(text.byteSlice(start, end).trim());
+        return out;
+    }
+}

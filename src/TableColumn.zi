@@ -1,0 +1,16 @@
+// A column as the database describes it.
+class TableColumn {
+    public string name;
+    // The Ziro type its values fit: int, float, bool, string, Bytes, decimal, Date or DateTime.
+    public string type;
+    // As the database writes it: varchar(100).
+    public string nativeType;
+    public bool nullable;
+    // The database has a value for it when an INSERT names none.
+    public bool hasDefault;
+    // The database fills or refreshes it itself: DEFAULT CURRENT_TIMESTAMP, ON UPDATE, GENERATED.
+    public bool generated;
+    public bool isKey;
+
+    public constructor(this.name, this.type, this.nativeType, this.nullable, this.hasDefault, this.generated, this.isKey);
+}

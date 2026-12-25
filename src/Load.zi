@@ -1,0 +1,166 @@
+import Std.Db.{Queryable, Row, Rows, Sql};
+import Std.Reflect.{Field, Type, Value};
+
+// One load of a selection, without its types so that a list can hold several.
+interface Load {
+    fn isJoined(string root): bool;
+    // For a joined one: its columns under names of their own, the LEFT JOIN, and what its columns in the rows give.
+    fn columns(): string;
+    fn join(): string;
+    fn width(): int;
+    fn take(Rows rows, int from, List<Found> sets): Result<void, Error>;
+    // For the others: a query of their own.
+    fn run(Queryable db, List<Found> sets): Result<void, Error>;
+}
+
+// Fills a relation field of O with objects of R.
+class LoadOf<O, R> implements Load {
+    Field<O, R> field;
+    Dialect dialect;
+    Shape owner;
+    Shape other;
+    Relation relation;
+
+    public constructor(Field<O, R> field, Dialect dialect) {
+        this.field = field;
+        this.dialect = dialect;
+        this.owner = Shape::of<O>(dialect);
+        this.other = Shape::of<R>(dialect);
+        this.relation = Relation::of(this.owner.type, field.name, this.other.type);
+        if (field.isList != (this.relation.kind == RelationKind::HAS_MANY || this.relation.kind == RelationKind::MANY_TO_MANY)) {
+            if (field.isList) Panic::fail(this.relation.label + " is for a field of one object, not a list");
+            Panic::fail(this.relation.label + " needs a List");
+        }
+    }
+
+    public fn isJoined(string root): bool { return this.relation.kind == RelationKind::BELONGS_TO && this.owner.type == root; }
+    public fn width(): int { return this.other.columns.length(); }
+
+    // The joined table's columns are customer__id, customer__name: names no column of the main table has, so that your
+    // condition can say id or name and mean the main table's.
+    fn alias(string column): string { return this.dialect.quote(this.field.name + "__" + column); }
+
+    public fn columns(): string { return String::join(this.other.columns.map(fn(c) => this.alias(c.column)), ", "); }
+
+    public fn join(): string {
+        string inner = String::join(this.other.columns.map(fn(c) => this.dialect.quote(c.column) + " AS " + this.alias(c.column)), ", ");
+        return " LEFT JOIN (SELECT " + inner + " FROM " + this.other.quoted + ") AS " + this.dialect.quote(this.field.name + "__")
+            + " ON " + this.alias(this.other.key.column) + " = " + this.dialect.quote(this.relation.column);
+    }
+
+    public fn take(Rows rows, int from, List<Found> sets): Result<void, Error> {
+        Found root = sets.get(0);
+        if (!(root is FoundOf<O>)) return Ok();
+        int key = from + this.other.indexOf(this.other.key.column, this.relation.label);
+        Map<string, R> seen = new Map<string, R>();
+        List<R> all = [];
+        foreach (rows.all() as i => row) {
+            if (row.at(key).isNull()) continue;
+            string id = row.at(key).toString();
+            var R? one = seen.get(id);
+            if (one == null) {
+                R made = try this.other.read<R>(row, from);
+                seen.set(id, made);
+                all.push(made);
+                one = made;
+            }
+            if (one != null) this.field.write(root.items.get(i), [one]);
+        }
+        root.loaded.push(this.field.name);
+        sets.push(new FoundOf<R>(all));
+        return Ok();
+    }
+
+    public fn run(Queryable db, List<Found> sets): Result<void, Error> {
+        List<O> owners = [];
+        var bool known = false;
+        foreach (sets as set) {
+            if (!(set is FoundOf<O>)) continue;
+            known = true;
+            if (set.loaded.contains(this.field.name)) continue;
+            foreach (set.items as o) owners.push(o);
+            set.loaded.push(this.field.name);
+        }
+        if (!known) {
+            Panic::fail("load(" + Names::last(this.owner.type) + "::" + this.field.name + ") comes before the load that reads the "
+                + Names::last(this.owner.type) + " objects");
+        }
+        List<R> all = [];
+        Map<string, List<R>> groups = new Map<string, List<R>>();
+        List<string> ids = try this.keysOf(db, owners, all, groups);
+        foreach (owners as i => o) {
+            List<R>? mine = groups.get(ids.get(i));
+            this.field.write(o, mine ?? []);
+        }
+        sets.push(new FoundOf<R>(all));
+        return Ok();
+    }
+
+    // Reads the objects the owners' keys lead to, grouped by that key, and gives each owner's key as text.
+    fn keysOf(Queryable db, List<O> owners, List<R> all, Map<string, List<R>> groups): Result<List<string>, Error> {
+        var string column = this.owner.key.column;
+        if (this.relation.kind == RelationKind::BELONGS_TO) column = this.relation.column;
+        string field = this.owner.columns.get(this.owner.indexOf(column, this.relation.label)).field;
+        List<string> ids = [];
+        Set<string> seen = new Set<string>();
+        var List<Value> keys = [];
+        foreach (owners as o) {
+            Value key = Type::values(o).get(field) ?? Value::nullValue();
+            string id = key.toString();
+            ids.push(id);
+            if (key.isNull() || seen.has(id)) continue;
+            seen.add(id);
+            keys.push(key);
+            if (keys.length() == Keys::AT_ONCE) {
+                try this.fetch(db, keys, all, groups);
+                keys = [];
+            }
+        }
+        if (keys.length() > 0) try this.fetch(db, keys, all, groups);
+        return Ok(ids);
+    }
+
+    fn fetch(Queryable db, List<Value> keys, List<R> all, Map<string, List<R>> groups): Result<void, Error> {
+        string table = this.other.quoted;
+        string key = this.dialect.quote(this.other.key.column);
+        Sql q = Sql::raw("SELECT ");
+        var int at = 0;
+        if (this.relation.kind == RelationKind::MANY_TO_MANY) {
+            // The pair's column comes last, to tell whose each row is.
+            string pairs = this.dialect.quote(this.relation.pairs);
+            string mine = pairs + "." + this.dialect.quote(this.relation.column);
+            at = this.other.columns.length();
+            string columns = String::join(this.other.columns.map(fn(c) => table + "." + this.dialect.quote(c.column)), ", ");
+            Sql text = Sql::raw(columns + ", " + mine + " AS " + this.dialect.quote("owner__key") + " FROM " + table + " JOIN " + pairs + " ON " + pairs + "."
+                + this.dialect.quote(this.relation.theirs) + " = " + table + "." + key + " WHERE " + mine);
+            q.append(text);
+        } else {
+            var string column = this.relation.column;
+            if (this.relation.kind == RelationKind::BELONGS_TO) column = this.other.key.column;
+            at = this.other.indexOf(column, this.relation.label);
+            q.append(Sql::raw(this.other.selected + " FROM " + table + " WHERE " + this.dialect.quote(column)));
+        }
+        q.append(" IN (${keys})");
+        if (this.relation.kind == RelationKind::MANY_TO_MANY) q.append(Sql::raw(" ORDER BY " + table + "." + key));
+        else if (this.field.isList) q.append(Sql::raw(" ORDER BY " + key));
+        Rows rows = try db.query(q);
+        // A row of a many-to-many comes once for each owner; they share one object.
+        Map<string, R> made = new Map<string, R>();
+        int keyAt = this.other.indexOf(this.other.key.column, this.relation.label);
+        foreach (rows.all() as row) {
+            string id = row.at(keyAt).toString();
+            var R? one = made.get(id);
+            if (one == null) {
+                R fresh = try this.other.read<R>(row, 0);
+                made.set(id, fresh);
+                all.push(fresh);
+                one = fresh;
+            }
+            string owner = row.at(at).toString();
+            List<R> mine = groups.get(owner) ?? [];
+            if (one != null) mine.push(one);
+            groups.set(owner, mine);
+        }
+        return Ok();
+    }
+}

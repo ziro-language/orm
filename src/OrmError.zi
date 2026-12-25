@@ -1,0 +1,9 @@
+/// What this package refuses to do, or finds wrong: a delete without a condition, a class that does not fit its table,
+/// a migration that failed.
+public class OrmError implements Error {
+    string detail;
+
+    public constructor(this.detail);
+
+    public fn message(): string { return this.detail; }
+}

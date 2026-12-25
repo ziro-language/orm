@@ -1,0 +1,161 @@
+import Std.Db.{Exec, NotFound, Queryable, Row, Rows, Sql};
+import Std.Reflect.Field;
+
+/// Rows of a table, chosen by conditions. Nothing is asked of the database until a method that gives a Result.
+///
+/// ```zi
+/// List<Order> late = try orders.where("status = ${"open"} AND due < ${now}").orderBy("due").load(Order::customer).all();
+/// ```
+public class Selection<T> {
+    Queryable db;
+    Dialect dialect;
+    Shape shape;
+    List<Sql> conditions = [];
+    List<Load> loads = [];
+    var Sql? order = null;
+
+    internal constructor(this.db, this.dialect, this.shape);
+
+    /// Keeps the rows for which the condition holds, written as SQL with the database's column names. A second where
+    /// adds to the first with AND.
+    public fn where(Sql condition): Selection<T> {
+        this.conditions.push(condition);
+        return this;
+    }
+
+    /// What ORDER BY gets: "name", "price DESC, name". A LIMIT can follow it: "price DESC LIMIT 10".
+    public fn orderBy(Sql order): Selection<T> {
+        this.order = order;
+        return this;
+    }
+
+    /// Reads a relation as well, into its field. A @BelongsTo of this class comes in the same query:
+    ///
+    /// SELECT ..., customer__id, customer__name FROM orders LEFT JOIN (SELECT id AS customer__id, ... FROM customers) ...
+    ///
+    /// The others take one query each, whatever the number of rows:
+    ///
+    /// SELECT ... FROM orders WHERE customer_id IN (1, 2, 3) ORDER BY id
+    ///
+    /// Another load goes on from what an earlier one read: load(Order::customer).load(Customer::address).
+    public fn load<O, R>(Field<O, R> relation): Selection<T> {
+        this.loads.push(new LoadOf<O, R>(relation, this.dialect));
+        return this;
+    }
+
+    /// SELECT id, name, ... FROM users WHERE (...) ORDER BY ...
+    public fn all(): Result<List<T>> { return this.read(""); }
+
+    /// The first row, or null when there is none: SELECT ... LIMIT 1. An orderBy with a LIMIT of its own does not fit here.
+    public fn first(): Result<T?> {
+        List<T> found = try this.read(" LIMIT 1");
+        if (found.length() == 0) return Ok(null);
+        return Ok(found.get(0));
+    }
+
+    /// The row with that key, or null: SELECT ... WHERE (id = 5) LIMIT 1
+    public fn find<K>(K id): Result<T?> {
+        Sql key = Sql::raw(this.dialect.quote(this.shape.key.column));
+        this.conditions.push("${key} = ${id}");
+        return this.first();
+    }
+
+    /// The row with that key, or a NotFound error, which the package web answers with 404.
+    public fn findOrFail<K>(K id): Result<T> {
+        T? found = try this.find(id);
+        if (found == null) return Err(new NotFound("${this.shape.table} has no row with ${this.shape.key.column} ${id}"));
+        return Ok(found);
+    }
+
+    /// One page of the rows, from page 1, with how many there are in all. Two queries: SELECT COUNT(*) ... and
+    /// SELECT ... LIMIT 20 OFFSET 20. Without an orderBy the rows are in the order of the key.
+    public fn page(int number, int size): Result<Page<T>> {
+        if (size < 1) return Err(new OrmError("a page needs a size of at least 1"));
+        int page = Int::max(1, number);
+        if (this.order == null) this.order = Sql::raw(this.dialect.quote(this.shape.key.column));
+        int total = try this.count();
+        List<T> items = [];
+        if (total > (page - 1) * size) {
+            foreach (try this.read(" LIMIT " + size.toString() + " OFFSET " + ((page - 1) * size).toString()) as item) items.push(item);
+        }
+        return Ok(new Page<T>(items, total, page, size));
+    }
+
+    /// How many rows there are: SELECT COUNT(*) FROM users WHERE (...)
+    public fn count(): Result<int> {
+        Sql q = Sql::raw("SELECT COUNT(*) FROM " + this.shape.quoted);
+        Rows rows = try this.db.query(q.append(Query::whereOf(this.conditions)));
+        return Ok(rows.all().get(0).at(0).asInt() ?? 0);
+    }
+
+    /// Whether there is any: SELECT 1 FROM users WHERE (...) LIMIT 1
+    public fn exists(): Result<bool> {
+        Sql q = Sql::raw("SELECT 1 FROM " + this.shape.quoted);
+        Rows rows = try this.db.query(q.append(Query::whereOf(this.conditions)).append(" LIMIT 1"));
+        return Ok(!rows.isEmpty());
+    }
+
+    /// Changes the columns you name in these rows, and gives how many rows there were:
+    /// set("status = ${"sent"}, sent_at = ${now}") is UPDATE orders SET status = 'sent', sent_at = ... WHERE (...).
+    /// Without a where it is refused; where("TRUE") says that you mean every row.
+    public fn set(Sql changes): Result<int> {
+        if (this.conditions.length() == 0) return Err(this.refused("set"));
+        Sql q = Sql::raw("UPDATE " + this.shape.quoted + " SET ");
+        return this.run(q.append(changes));
+    }
+
+    /// Deletes these rows and gives how many there were: DELETE FROM orders WHERE (...). Without a where it is refused;
+    /// where("TRUE") says that you mean every row.
+    public fn delete(): Result<int> {
+        if (this.conditions.length() == 0) return Err(this.refused("delete"));
+        return this.run(Sql::raw("DELETE FROM " + this.shape.quoted));
+    }
+
+    fn refused(string what): OrmError {
+        return new OrmError(what + " on " + this.shape.table + " needs a where; where(\"TRUE\") says that you mean every row");
+    }
+
+    fn run(Sql start): Result<int> {
+        start.append(Query::whereOf(this.conditions));
+        Sql? order = this.order;
+        if (order != null) start.append(" ORDER BY ${order}");
+        Exec done = try this.db.execute(start);
+        return Ok(done.affectedRows);
+    }
+
+    fn read(string end): Result<List<T>> {
+        // The first @BelongsTo of T for each field is joined; every other load runs after, in the order written.
+        List<Load> joined = [];
+        List<Load> later = [];
+        List<string> names = [];
+        foreach (this.loads as l) {
+            if (l.isJoined(this.shape.type) && !names.contains(l.columns())) { joined.push(l); names.push(l.columns()); }
+            else later.push(l);
+        }
+        var string columns = this.shape.selected;
+        var string joins = "";
+        foreach (joined as l) {
+            columns = columns + ", " + l.columns();
+            joins = joins + l.join();
+        }
+        Sql q = Sql::raw("SELECT " + columns + " FROM " + this.shape.quoted + joins);
+        q.append(Query::whereOf(this.conditions));
+        Sql? order = this.order;
+        if (order != null) q.append(" ORDER BY ${order}");
+        Rows rows = try this.db.query(q.append(Sql::raw(end)));
+
+        List<T> items = [];
+        foreach (rows.all() as row) {
+            T item = try this.shape.read<T>(row, 0);
+            items.push(item);
+        }
+        List<Found> sets = [new FoundOf<T>(items)];
+        var int from = this.shape.columns.length();
+        foreach (joined as l) {
+            try l.take(rows, from, sets);
+            from = from + l.width();
+        }
+        foreach (later as l) try l.run(this.db, sets);
+        return Ok(items);
+    }
+}

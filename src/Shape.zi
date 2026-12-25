@@ -1,0 +1,59 @@
+import Std.Reflect.{Type, Value};
+import Std.Db.{Row, Sql};
+
+// How a class lies in its table, read from its fields and labels.
+class Shape {
+    public string type;
+    public string table;
+    public List<Stored> columns;
+    public Stored key;
+    // The table and the columns as every query writes them.
+    public string quoted;
+    public string selected;
+
+    constructor(string type, string table, List<Stored> columns, Stored key, Dialect dialect) {
+        this.type = type;
+        this.table = table;
+        this.columns = columns;
+        this.key = key;
+        this.quoted = dialect.quote(table);
+        this.selected = String::join(columns.map(fn(c) => dialect.quote(c.column)), ", ");
+    }
+
+    public static fn of<T>(Dialect dialect): Shape {
+        string type = Type::name<T>();
+        var string table = Names::snake(Names::last(type));
+        foreach (TableName::types() as l) { if (l.name == type) table = l.value.name; }
+        List<Stored> columns = [];
+        var Stored? key = null;
+        foreach (Type::fields<T>() as f) {
+            string path = type + "." + f.name;
+            if (!f.isValue || Shape::isIn(NotStored::fields().map(fn(l) => l.name), path)) continue;
+            var string column = Names::snake(f.name);
+            foreach (Column::fields() as l) { if (l.name == path) column = l.value.name; }
+            Stored one = new Stored(f.name, f.typeName, column, Shape::isIn(Generated::fields().map(fn(l) => l.name), path));
+            columns.push(one);
+            if (Shape::isIn(Key::fields().map(fn(l) => l.name), path) || (f.name == "id" && key == null)) key = one;
+        }
+        if (key == null) Panic::fail("the class '" + type + "' has no key: name a field id, or put @Key on the one that is");
+        return new Shape(type, table, columns, key, dialect);
+    }
+
+    static fn isIn(List<string> names, string path): bool { return names.contains(path); }
+
+    // Where the column is among the class's columns.
+    public fn indexOf(string column, string why): int {
+        foreach (this.columns as i => c) { if (c.column == column) return i; }
+        Panic::fail(why + " needs a field for the column '" + column + "' in the class '" + this.type + "'");
+    }
+
+    // The object in a row whose columns from that position are this class's.
+    public fn read<T>(Row row, int from): Result<T, Error> {
+        Map<string, Value> values = new Map<string, Value>();
+        foreach (this.columns as i => c) values.set(c.field, row.at(from + i));
+        // A new object, so that a @NotStored field has what the class gives it.
+        T object = new T();
+        try Type::assign<T>(object, values);
+        return Ok(object);
+    }
+}

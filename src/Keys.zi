@@ -1,0 +1,9 @@
+import Std.Reflect.{Value, ValueKind};
+
+class Keys {
+    // How many keys one IN (...) lists; a load of more owners takes more queries.
+    public static int AT_ONCE = 1000;
+
+    // Whether the database is still to count this key.
+    public static fn isUnset(Value key): bool { return key.isNull() || (key.kind() == ValueKind::INT && (key.asInt() ?? 0) == 0); }
+}

@@ -1,0 +1,36 @@
+// The labels a model class can carry. A field without one is the column of the same name in snake case: createdAt is
+// created_at.
+
+/// The table a class's objects are rows of: @TableName("users"). Without it the table is the class's name in snake
+/// case: OrderItem is order_item.
+public attribute(on: types) TableName(string name);
+
+/// The column a field is stored in, where it is not the field's name in snake case: @Column("usr_mail").
+public attribute(on: fields) Column(string name);
+
+/// The primary key, where it is not the field id.
+public attribute(on: fields) Key();
+
+/// A column the database fills itself, such as a created_at with DEFAULT CURRENT_TIMESTAMP: it is read and never
+/// written. Make the field nullable: it is null until the row is read.
+public attribute(on: fields) Generated();
+
+/// A field that is no column at all.
+public attribute(on: fields) NotStored();
+
+/// The one row this row points to: @BelongsTo("customer_id") public Customer? customer; where customer_id is a column
+/// of this class's table. load reads it in the same query, with a LEFT JOIN.
+public attribute(on: fields) BelongsTo(string column);
+
+/// The one row that points to this row: @HasOne("user_id") public Profile? profile; where user_id is a column of the
+/// other table. load reads it with a second query.
+public attribute(on: fields) HasOne(string column);
+
+/// The rows that point to this row: @HasMany("customer_id") public List<Order>? orders; where customer_id is a column
+/// of the other table. load reads them with a second query.
+public attribute(on: fields) HasMany(string column);
+
+/// Rows of another table, joined to this one's by a table of pairs: @ManyToMany("order_products") public List<Product>?
+/// products; The pair's columns are the two class names in snake case with _id (order_id and product_id), unless you
+/// name them: mine points to this class's table, theirs to the other. load reads them with a second query.
+public attribute(on: fields) ManyToMany(string table, string mine = "", string theirs = "");

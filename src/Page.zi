@@ -1,0 +1,16 @@
+/// One page of a longer list, as page gives it.
+public class Page<T> {
+    public List<T> items;
+    /// How many rows there are on all pages together.
+    public int total;
+    /// This page, from 1.
+    public int number;
+    /// How many rows a page holds.
+    public int size;
+    /// How many pages there are.
+    public int pages;
+
+    public constructor(this.items, this.total, this.number, this.size) {
+        this.pages = (this.total + this.size - 1) / this.size;
+    }
+}

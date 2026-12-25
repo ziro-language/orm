@@ -1,0 +1,298 @@
+import Orm.{BelongsTo, ClassWriter, Column, Generated, HasMany, HasOne, ManyToMany, Migrations, NotStored, Page, Table, TableName};
+import Mysql.MySql;
+import Std.Db.{Db, NotFound, Tx};
+import Std.Io.{Directory, File, Path};
+import Std.Process.Process;
+import Std.Test.{assert, assertEquals, fail};
+import Std.Time.{Date, DateTime};
+
+// These need a server: MYSQL_URL names a database of its own for them. Without it they pass without doing anything.
+
+enum Status: int { OPEN = 1, SENT = 2 }
+
+@TableName("orm_countries")
+class Country {
+    public int id = 0;
+    public var string name = "";
+}
+
+@TableName("orm_customers")
+class Customer {
+    public int id = 0;
+    public var string name = "";
+    @Column("mail") public var string email = "";
+    public var int? countryId;
+    public var bool active = true;
+    @Generated public DateTime? createdAt;
+    @NotStored public var string greeting = "hello";
+    @BelongsTo("country_id") public Country? country;
+    @HasMany("customer_id") public List<Order>? orders;
+    @HasOne("customer_id") public Profile? profile;
+}
+
+@TableName("orm_profiles")
+class Profile { public int id = 0; public var int customerId = 0; public var string about = ""; }
+
+@TableName("orm_orders")
+class Order {
+    public int id = 0;
+    public var int customerId = 0;
+    public var Status status = Status::OPEN;
+    public var decimal total = 0;
+    public var Date? due;
+    @BelongsTo("customer_id") public Customer? customer;
+    @ManyToMany("orm_pairs", mine: "order_id", theirs: "product_id") public List<Product>? products;
+}
+
+@TableName("orm_products")
+class Product { public int id = 0; public var string name = ""; }
+
+@TableName("orm_staff")
+class Person {
+    public int id = 0;
+    public var string name = "";
+    public var int? managerId;
+    @BelongsTo("manager_id") public Person? manager;
+}
+
+@TableName("orm_customers")
+class Wrong { public int id = 0; public string mail = ""; public int name = 0; public int countryId = 0; public string town = ""; }
+
+@TableName("orm_nowhere")
+class Nowhere { public int id = 0; }
+
+fn schema(): string {
+    return """
+        CREATE TABLE orm_countries (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50) NOT NULL);
+        CREATE TABLE orm_customers (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50) NOT NULL, mail VARCHAR(80) NOT NULL, country_id INT NULL,
+            active TINYINT(1) NOT NULL DEFAULT 1, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE orm_profiles (id INT AUTO_INCREMENT PRIMARY KEY, customer_id INT NOT NULL, about TEXT NOT NULL);
+        CREATE TABLE orm_orders (id INT AUTO_INCREMENT PRIMARY KEY, customer_id INT NOT NULL, status INT NOT NULL, total DECIMAL(10,2) NOT NULL, due DATE NULL);
+        CREATE TABLE orm_products (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50) NOT NULL);
+        CREATE TABLE orm_pairs (id INT AUTO_INCREMENT PRIMARY KEY, order_id INT NOT NULL, product_id INT NOT NULL);
+        CREATE TABLE orm_staff (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50) NOT NULL, manager_id INT NULL);
+        INSERT INTO orm_countries (name) VALUES ('Nigeria'), ('Ghana');
+        INSERT INTO orm_customers (name, mail, country_id) VALUES ('Ada', 'ada@example.test', 1), ('Bola', 'bola@example.test', NULL), ('Kofi', 'kofi@example.test', 2);
+        INSERT INTO orm_profiles (customer_id, about) VALUES (3, 'from Accra');
+        INSERT INTO orm_orders (customer_id, status, total, due) VALUES (1, 1, 10.50, NULL), (1, 2, 20, '2026-12-31'), (3, 1, 5, NULL), (99, 1, 1, NULL);
+        INSERT INTO orm_products (name) VALUES ('pen'), ('book'), ('lamp');
+        INSERT INTO orm_pairs (order_id, product_id) VALUES (1, 1), (1, 2), (2, 2), (3, 3);
+        INSERT INTO orm_staff (name, manager_id) VALUES ('Chief', NULL), ('Lead', 1), ('New', 2);
+        """;
+}
+
+fn clear(Db db): Result<void> {
+    try db.execute("DROP TABLE IF EXISTS migrations, orm_countries, orm_customers, orm_profiles, orm_orders, orm_products, orm_pairs, orm_staff, orm_extra");
+    return Ok();
+}
+
+fn withShop(fn(Db): Result<void> body): Result<void> {
+    string? url = Process::env("MYSQL_URL");
+    if (url == null) return Ok();
+    Db db = try MySql::open(url, maxConnections: 3);
+    if (Process::env("ORM_LOG") != null) db.logQueries();
+    string folder = "/tmp/zi-orm-test";
+    if (Directory::exists(folder)) try Directory::remove(folder, recursive: true);
+    try Directory::make(folder);
+    try File::writeText(Path::join(folder, "001_shop.sql"), schema());
+    try clear(db);
+    assertEquals("001_shop.sql", (try Migrations::run(db, folder)).get(0));
+    assertEquals(0, (try Migrations::run(db, folder)).length());
+    Result<void> done = body(db);
+    try clear(db);
+    return done;
+}
+
+fn written(): string {
+    return """import Orm.{Generated, TableName};
+import Std.Time.DateTime;
+
+@TableName("orm_customers")
+public class Customer {
+    public int id = 0;
+    public var string name = "";
+    public var string mail = "";
+    public var int? countryId;
+    public var bool active = false;
+    @Generated public DateTime? createdAt;
+}
+""";
+}
+
+fn nameOf(Customer? c): string {
+    if (c == null) return "nobody";
+    return c.name;
+}
+
+fn names(List<Customer> list): string { return String::join(list.map(fn(c) => c.name), " "); }
+
+@Test
+fn rowsAreFound(): Result<void> {
+    return withShop(fn(db) {
+        Table<Customer> customers = new Table<Customer>(db);
+        assertEquals("Ada Bola Kofi", names(try customers.all()));
+        assertEquals("Kofi Bola Ada", names(try customers.orderBy("name DESC").all()));
+        string mail = "bola@example.test";
+        Customer? bola = try customers.where("mail = ${mail}").first();
+        if (bola == null) fail("no Bola");
+        assertEquals(2, bola.id);
+        assert(bola.countryId == null && bola.createdAt != null && bola.greeting == "hello" && bola.orders == null);
+        List<int> ids = [1, 3];
+        assertEquals("Ada Kofi", names(try customers.where("id IN (${ids})").all()));
+        assertEquals("Kofi", names(try customers.where("name = 'Ada' OR name = 'Kofi'").where("id > ${1}").all()));
+        assert((try customers.find(9)) == null);
+        assertEquals("Ada", (try customers.findOrFail(1)).name);
+        match (customers.findOrFail(9)) {
+            Ok(c) => { fail("found a customer 9"); }
+            Err(e) => { assert(e is NotFound); assertEquals("orm_customers has no row with id 9", e.message()); }
+        }
+        assertEquals(3, try customers.count());
+        assertEquals(2, try customers.where("id > 1").count());
+        assert(try customers.where("id > 1").exists());
+        assert(!(try customers.where("id > 100").exists()));
+        Page<Customer> page = try customers.page(2, 2);
+        assertEquals("Kofi", names(page.items));
+        assertEquals(3, page.total);
+        assertEquals(2, page.pages);
+        assertEquals(0, (try customers.where("id > 1").page(5, 2)).items.length());
+        return Ok();
+    });
+}
+
+@Test
+fn objectsAreStored(): Result<void> {
+    return withShop(fn(db) {
+        Table<Customer> customers = new Table<Customer>(db);
+        Customer c = new Customer();
+        c.name = "O'Neil";
+        c.email = "o@example.test";
+        try customers.save(c);
+        assertEquals(4, c.id);
+        c.active = false;
+        try customers.save(c);
+        // Saving what is stored already is no error, though MySQL changes nothing.
+        try customers.save(c);
+        Customer again = try customers.findOrFail(4);
+        assert(!again.active && again.name == "O'Neil");
+        assertEquals(1, try customers.where("id = 4").set("name = ${"Neil"}, active = ${true}"));
+        assertEquals("Neil", (try customers.findOrFail(4)).name);
+        try customers.delete(c);
+        try customers.delete(c);
+        match (customers.save(c)) {
+            Ok => { fail("updated a row that is gone"); }
+            Err(e) => { assert(e is NotFound); }
+        }
+        assertEquals(1, try customers.where("id = 3").delete());
+        match (customers.orderBy("id").delete()) {
+            Ok(n) => { fail("deleted every row"); }
+            Err(e) => { assertEquals("delete on orm_customers needs a where; where(\"TRUE\") says that you mean every row", e.message()); }
+        }
+        Table<Order> orders = new Table<Order>(db);
+        Order o = new Order();
+        o.customerId = 1;
+        o.status = Status::SENT;
+        o.total = 12.25;
+        o.due = new Date(2027, 1, 2);
+        try orders.save(o);
+        Order back = try orders.findOrFail(o.id);
+        assert(back.status == Status::SENT);
+        assertEquals("12.25", back.total.toString());
+        Date? due = back.due;
+        assert(due != null && due == new Date(2027, 1, 2));
+        return Ok();
+    });
+}
+
+@Test
+fn relationsLoad(): Result<void> {
+    return withShop(fn(db) {
+        Table<Order> orders = new Table<Order>(db);
+        // Both tables have an id and the condition means the orders'.
+        List<Order> all = try orders.where("id < ${10} AND total > ${2}").load(Order::customer).orderBy("id DESC").all();
+        assertEquals(3, all.length());
+        assertEquals("Kofi", nameOf(all.get(0).customer));
+        assert(all.get(1).customer == all.get(2).customer);
+        assertEquals("nobody", nameOf((try orders.load(Order::customer).findOrFail(4)).customer));
+
+        List<Order> deep = try orders.load(Order::customer).load(Customer::country).load(Order::products).load(Customer::profile).load(Customer::orders).orderBy("id").all();
+        Customer? ada = deep.get(0).customer;
+        if (ada == null) fail("no Ada");
+        Country? country = ada.country;
+        assert(country != null && country.name == "Nigeria");
+        assertEquals("pen book", String::join((deep.get(0).products ?? []).map(fn(p) => p.name), " "));
+        assertEquals("book", String::join((deep.get(1).products ?? []).map(fn(p) => p.name), " "));
+        assertEquals(0, (deep.get(3).products ?? [new Product()]).length());
+        assert(ada.profile == null);
+        Customer? kofi = deep.get(2).customer;
+        if (kofi == null) fail("no Kofi");
+        Profile? profile = kofi.profile;
+        assert(profile != null && profile.about == "from Accra");
+        assertEquals(2, (ada.orders ?? []).length());
+
+        List<Customer> customers = try new Table<Customer>(db).load(Customer::orders).load(Order::products).all();
+        assertEquals(0, (customers.get(1).orders ?? [new Order()]).length());
+        assertEquals("lamp", ((customers.get(2).orders ?? []).get(0).products ?? []).get(0).name);
+
+        Person person = try new Table<Person>(db).load(Person::manager).load(Person::manager).findOrFail(3);
+        Person? lead = person.manager;
+        if (lead == null) fail("no lead");
+        assertEquals("Lead", lead.name);
+        Person? chief = lead.manager;
+        assert(chief != null && chief.name == "Chief");
+        assertEquals(0, (try orders.where("id = 0").load(Order::customer).load(Order::products).all()).length());
+        return Ok();
+    });
+}
+
+@Test
+fn aTransactionHoldsTheTable(): Result<void> {
+    return withShop(fn(db) {
+        Result<void> done = db.transaction(fn(tx) {
+            Table<Product> products = new Table<Product>(tx);
+            Product p = new Product();
+            p.name = "chair";
+            try products.save(p);
+            assertEquals(4, try products.count());
+            try products.findOrFail(77);
+            return Ok();
+        });
+        match (done) { Ok => { fail("committed"); } Err(e) => { assert(e is NotFound); } }
+        assertEquals(3, try new Table<Product>(db).count());
+        return Ok();
+    });
+}
+
+@Test
+fn aClassIsCheckedAndWritten(): Result<void> {
+    return withShop(fn(db) {
+        try new Table<Customer>(db).check();
+        try new Table<Order>(db).check();
+        match (new Table<Wrong>(db).check()) {
+            Ok => { fail("nothing found"); }
+            Err(e) => {
+                List<string> lines = e.message().split("\n");
+                assertEquals(4, lines.length());
+                assertEquals("the class Test.Wrong does not match the table 'orm_customers':", lines.get(0));
+                assertEquals("  the field name (int) does not fit the column 'name' (varchar(50))", lines.get(1));
+                assert(lines.get(2).startsWith("  the field countryId (int) cannot be null, and the column 'country_id'"));
+                assertEquals("  the field town (string) has no column 'town'", lines.get(3));
+            }
+        }
+        match (new Table<Nowhere>(db).check()) { Ok => { fail("found"); } Err(e) => { assert(e.message().contains("no 'orm_nowhere'")); } }
+        assertEquals(written(), try ClassWriter::write(db, "orm_customers", "Customer"));
+        return Ok();
+    });
+}
+
+@Test
+fn aFailedMigrationSaysWhere(): Result<void> {
+    return withShop(fn(db) {
+        try File::writeText("/tmp/zi-orm-test/10_later.sql", "CREATE TABLE orm_extra (id INT); INSERT INTO orm_extra VALUES (1); INSERT INTO orm_extra VALUES ('a', 2);");
+        try File::writeText("/tmp/zi-orm-test/2_sooner.sql", "SELECT 1");
+        match (Migrations::run(db, "/tmp/zi-orm-test")) {
+            Ok(ran) => { fail("ran"); }
+            Err(e) => { assert(e.message().startsWith("migration 10_later.sql, statement 3: ")); }
+        }
+        return Ok();
+    });
+}

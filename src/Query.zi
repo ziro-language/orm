@@ -1,0 +1,49 @@
+import Std.Db.Sql;
+
+/// A whole query of your own whose conditions are known only while the program runs. A query that is always the same
+/// needs none of this: write it in db.query.
+///
+/// ```zi
+/// Query q = new Query("SELECT * FROM products");
+/// if (city != "") q.and("city = ${city}");
+/// if (maxPrice != null) q.and("price <= ${maxPrice}");
+/// q.append("ORDER BY price LIMIT 20");
+/// List<Product> found = try (try db.query(q.sql())).into<Product>();
+/// ```
+public class Query {
+    Sql start;
+    List<Sql> conditions = [];
+    List<Sql> ends = [];
+
+    /// The query up to its WHERE. Conditions that always hold go in with and as well.
+    public constructor(this.start);
+
+    /// Adds a condition: the first writes WHERE (...), the others AND (...).
+    public fn and(Sql condition): Query {
+        this.conditions.push(condition);
+        return this;
+    }
+
+    /// Adds what comes after the conditions: GROUP BY, HAVING, ORDER BY, LIMIT.
+    public fn append(Sql more): Query {
+        this.ends.push(more);
+        return this;
+    }
+
+    /// The whole query with its values, for db.query.
+    public fn sql(): Sql {
+        Sql out = "${this.start}${Query::whereOf(this.conditions)}";
+        foreach (this.ends as more) out.append(" ${more}");
+        return out;
+    }
+
+    // " WHERE (a) AND (b)", or nothing.
+    internal static fn whereOf(List<Sql> conditions): Sql {
+        Sql out = new Sql();
+        foreach (conditions as i => c) {
+            if (i == 0) out.append(" WHERE (${c})");
+            else out.append(" AND (${c})");
+        }
+        return out;
+    }
+}

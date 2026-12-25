@@ -1,0 +1,11 @@
+// Objects one step of a load read, whose own relations a later step can fill.
+class Found {
+    // The relation fields already loaded in them.
+    public List<string> loaded = [];
+}
+
+class FoundOf<O> extends Found {
+    public List<O> items;
+
+    public constructor(this.items);
+}

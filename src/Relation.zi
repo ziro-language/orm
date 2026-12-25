@@ -1,0 +1,30 @@
+enum RelationKind: int { BELONGS_TO, HAS_ONE, HAS_MANY, MANY_TO_MANY }
+
+// The relation label a field carries.
+class Relation {
+    public RelationKind kind;
+    // The label as written, for messages.
+    public string label;
+    // The column that points to the other row; for MANY_TO_MANY the pair's column that points to the owner.
+    public string column;
+    public string pairs;
+    public string theirs;
+
+    constructor(this.kind, this.label, this.column, this.pairs = "", this.theirs = "");
+
+    public static fn of(string owner, string field, string other): Relation {
+        string path = owner + "." + field;
+        foreach (BelongsTo::fields() as l) { if (l.name == path) return new Relation(RelationKind::BELONGS_TO, "@BelongsTo on " + path, l.value.column); }
+        foreach (HasOne::fields() as l) { if (l.name == path) return new Relation(RelationKind::HAS_ONE, "@HasOne on " + path, l.value.column); }
+        foreach (HasMany::fields() as l) { if (l.name == path) return new Relation(RelationKind::HAS_MANY, "@HasMany on " + path, l.value.column); }
+        foreach (ManyToMany::fields() as l) {
+            if (l.name != path) continue;
+            var string mine = l.value.mine;
+            var string theirs = l.value.theirs;
+            if (mine == "") mine = Names::snake(Names::last(owner)) + "_id";
+            if (theirs == "") theirs = Names::snake(Names::last(other)) + "_id";
+            return new Relation(RelationKind::MANY_TO_MANY, "@ManyToMany on " + path, mine, l.value.table, theirs);
+        }
+        Panic::fail("load cannot read " + path + ": it has no @BelongsTo, @HasOne, @HasMany or @ManyToMany");
+    }
+}

@@ -1,0 +1,9 @@
+[package]
+name = "orm"
+version = "0.1.0"
+
+[compiler]
+requires = "0.7.0"
+
+[permissions]
+files = "reads the .sql files of your migrations folder"

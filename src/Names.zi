@@ -1,0 +1,31 @@
+// Names between Ziro and SQL.
+class Names {
+    // createdAt gives created_at, userID gives user_id and OrderItem gives order_item.
+    public static fn snake(string name): string {
+        string lower = name.toLower();
+        var string out = "";
+        foreach (0..name.byteLength() as i) {
+            bool startsWord = Names::isUpper(name, i) && i > 0
+                && (!Names::isUpper(name, i - 1) || (i + 1 < name.byteLength() && !Names::isUpper(name, i + 1)));
+            if (startsWord && !out.endsWith("_")) out = out + "_";
+            out = out + lower.byteSlice(i, i + 1);
+        }
+        return out;
+    }
+
+    // created_at gives createdAt.
+    public static fn camel(string name): string {
+        var string out = "";
+        foreach (name.split("_") as part) {
+            if (part == "") continue;
+            if (out == "") out = part.toLower();
+            else out = out + part.byteSlice(0, 1).toUpper() + part.byteSlice(1, part.byteLength()).toLower();
+        }
+        return out;
+    }
+
+    // Models.User gives User.
+    public static fn last(string name): string { return name.byteSlice(name.byteLastIndexOf(".") + 1, name.byteLength()); }
+
+    static fn isUpper(string name, int i): bool { return name.byteAt(i) >= 65 && name.byteAt(i) <= 90; }
+}

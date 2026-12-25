@@ -1,0 +1,16 @@
+// Which field types hold which column types.
+class TypeNames {
+    public static fn fits(string field, string column): bool {
+        string type = Names::last(field.replace("?", ""));
+        if (type == column) return true;
+        bool whole = type.startsWith("int") || type.startsWith("uint") || type == "byte";
+        if (whole) return column == "int" || column == "bool";
+        if (type == "bool") return column == "int";
+        if (type.startsWith("float")) return column == "float" || column == "int";
+        if (type.toLower() == "decimal") return column == "decimal" || column == "int";
+        List<string> known = ["string", "Bytes", "Date", "DateTime"];
+        if (known.contains(type)) return false;
+        // Anything else is an enum, stored as its number.
+        return column == "int" || column == "bool";
+    }
+}

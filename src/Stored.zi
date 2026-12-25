@@ -1,0 +1,10 @@
+// One stored field of a class: its name, its type as written, and its column.
+class Stored {
+    public string field;
+    public string type;
+    public string column;
+    // The database fills it, so it is never written.
+    public bool generated;
+
+    public constructor(this.field, this.type, this.column, this.generated);
+}

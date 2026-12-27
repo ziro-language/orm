@@ -15,6 +15,16 @@ fn namesTurnIntoColumns(): void {
 }
 
 @Test
+fn columnsTurnIntoFieldsZiroAllows(): void {
+    assertEquals("createdAt", ClassWriter::fieldOf("created_at"));
+    assertEquals("columnClass", ClassWriter::fieldOf("class"));
+    assertEquals("column2ndName", ClassWriter::fieldOf("2nd_name"));
+    assertEquals("unitPrice", ClassWriter::fieldOf("unit price"));
+    assertEquals("naVe", ClassWriter::fieldOf("naïve"));
+    assertEquals("column", ClassWriter::fieldOf("日本"));
+}
+
+@Test
 fn aFileSplitsIntoStatements(): void {
     string text = "-- first; not yet\nCREATE TABLE a (note TEXT DEFAULT 'x;\\'y');\n/* ; */ INSERT INTO a VALUES (';', \"it's\"); # end;\n\n";
     List<string> parts = Migrations::statementsOf(text);

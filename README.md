@@ -1,6 +1,6 @@
 # orm
 
-Rows of your tables as objects of your classes, for [Ziro](https://github.com/ziro-language/Zi-Lang). Conditions are written in SQL, a relation is read only when you ask for it, and every method's documentation shows the SQL it runs.
+Rows of your tables as objects of your classes, for [Ziro](https://github.com/ziro-language/Ziro). Conditions are written in SQL, a relation is read only when you ask for it, and every method's documentation shows the SQL it runs.
 
 ```
 zi add orm

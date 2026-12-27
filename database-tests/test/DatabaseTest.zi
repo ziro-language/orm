@@ -1,4 +1,4 @@
-import Orm.{BelongsTo, ClassWriter, Column, Generated, HasMany, HasOne, ManyToMany, Migrations, NotStored, Page, Table, TableName};
+import Orm.{BelongsTo, ClassWriter, Column, Generated, HasMany, HasOne, ManyToMany, Migrations, NotStored, Page, Selection, Table, TableName};
 import Mysql.MySql;
 import Std.Db.{Db, NotFound, Tx};
 import Std.Io.{Directory, File, Path};
@@ -155,6 +155,17 @@ fn rowsAreFound(): Result<void> {
         assertEquals(3, page.total);
         assertEquals(2, page.pages);
         assertEquals(0, (try customers.where("id > 1").page(5, 2)).items.length());
+        // Numbers as they may come from an address.
+        int most = 9223372036854775807;
+        assertEquals(0, (try customers.page(most, 20)).items.length());
+        Page<Customer> large = try customers.page(1, most);
+        assertEquals(3, large.items.length());
+        assertEquals(1, large.pages);
+        assertEquals(0, (try customers.where("id > 100").page(1, 2)).pages);
+        // A find leaves the selection as it was.
+        Selection<Customer> known = customers.where("name <> 'Kofi'");
+        assert((try known.find(1)) != null && (try known.find(2)) != null && (try known.find(3)) == null);
+        assertEquals(2, try known.count());
         return Ok();
     });
 }

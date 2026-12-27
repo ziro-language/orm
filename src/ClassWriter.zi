@@ -16,7 +16,7 @@ public class ClassWriter {
         List<string> lines = [];
         if (Names::snake(name) != table) ClassWriter::once(labels, "TableName");
         foreach (columns as c) {
-            string field = Names::camel(c.name);
+            string field = ClassWriter::fieldOf(c.name);
             var string line = "    ";
             if (c.isKey && field != "id") { line = line + "@Key "; ClassWriter::once(labels, "Key"); }
             if (c.generated) { line = line + "@Generated "; ClassWriter::once(labels, "Generated"); }
@@ -34,6 +34,29 @@ public class ClassWriter {
         if (out != "") out = out + "\n";
         if (labels.contains("TableName")) out = out + "@TableName(\"" + table + "\")\n";
         return Ok(out + "public class " + name + " {\n" + String::join(lines, "\n") + "\n}\n");
+    }
+
+    // Words Ziro keeps for itself, which cannot name a field.
+    static fn isReserved(string word): bool {
+        string words = " as attribute bool break class constructor continue decimal else enum extends extern false fileonly float fn for foreach "
+            + "if implements import int interface internal is match never new null override private public return spawn static string struct "
+            + "super this true try using var virtual void while ";
+        return words.contains(" " + word + " ");
+    }
+
+    // The field for a column: created_at gives createdAt. A name that Ziro does not allow gets "column" in front: class
+    // gives columnClass and 2nd_name gives column2ndName. The label @Column then says which column it is.
+    internal static fn fieldOf(string column): string {
+        var string plain = "";
+        foreach (0..column.byteLength() as i) {
+            int b = column.byteAt(i);
+            bool isAllowed = (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57);
+            if (isAllowed) plain = plain + column.byteSlice(i, i + 1);
+            else plain = plain + "_";
+        }
+        string field = Names::camel(plain);
+        if (field != "" && (field.byteAt(0) < 48 || field.byteAt(0) > 57) && !ClassWriter::isReserved(field)) return field;
+        return Names::camel("column_" + plain);
     }
 
     static fn once(List<string> list, string item): void { if (!list.contains(item)) list.push(item); }

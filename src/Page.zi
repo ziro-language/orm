@@ -11,6 +11,9 @@ public class Page<T> {
     public int pages;
 
     public constructor(this.items, this.total, this.number, this.size) {
-        this.pages = (this.total + this.size - 1) / this.size;
+        // Not (total + size - 1) / size, which is too large for an int when size is.
+        var int pages = this.total / this.size;
+        if (this.total % this.size > 0) pages++;
+        this.pages = pages;
     }
 }

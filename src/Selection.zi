@@ -56,8 +56,11 @@ public class Selection<T> {
     /// The row with that key, or null: SELECT ... WHERE (id = 5) LIMIT 1
     public fn find<K>(K id): Result<T?> {
         Sql key = Sql::raw(this.dialect.quote(this.shape.key.column));
+        // Only for this query: the selection stays as it was, for a second find.
         this.conditions.push("${key} = ${id}");
-        return this.first();
+        Result<T?> found = this.first();
+        this.conditions.pop();
+        return found;
     }
 
     /// The row with that key, or a NotFound error, which the package web answers with 404.
@@ -75,7 +78,8 @@ public class Selection<T> {
         if (this.order == null) this.order = Sql::raw(this.dialect.quote(this.shape.key.column));
         int total = try this.count();
         List<T> items = [];
-        if (total > (page - 1) * size) {
+        // The number often comes from an address, so it may be any int: it is compared before it is multiplied.
+        if (total > 0 && page - 1 <= (total - 1) / size) {
             foreach (try this.read(" LIMIT " + size.toString() + " OFFSET " + ((page - 1) * size).toString()) as item) items.push(item);
         }
         return Ok(new Page<T>(items, total, page, size));

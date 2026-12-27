@@ -5,4 +5,4 @@ version = "0.1.0"
 
 [dependencies]
 orm = { path = "..", allow = ["files"] }
-mysql = { git = "https://github.com/ziro-language/mysql", version = "0.2.0", allow = ["network", "files"] }
+mysql = { git = "https://github.com/ziro-language/mysql", version = "0.3.0", allow = ["network", "files"] }

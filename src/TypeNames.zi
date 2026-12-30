@@ -3,6 +3,7 @@ class TypeNames {
     public static fn fits(string field, string column): bool {
         string type = Names::last(field.replace("?", ""));
         if (type == column) return true;
+        if (column == "text") return ["string", "decimal", "Decimal", "Date", "DateTime"].contains(type);
         bool whole = type.startsWith("int") || type.startsWith("uint") || type == "byte";
         if (whole) return column == "int" || column == "bool";
         if (type == "bool") return column == "int";

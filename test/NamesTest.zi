@@ -33,6 +33,24 @@ fn aFileSplitsIntoStatements(): void {
 }
 
 @Test
+fn sqliteSplitsItsOwnWay(): void {
+    // \ is a character like any other, # is no comment, and a trigger holds statements of its own.
+    string text = """
+        INSERT INTO a VALUES ('\'); INSERT INTO a VALUES (1);
+        CREATE TEMP TRIGGER t AFTER INSERT ON a BEGIN
+            UPDATE b SET n = CASE WHEN n > 1 THEN 2 ELSE 3 END; -- not the END;
+            DELETE FROM c;
+        END;
+        SELECT 1 AS "END"; SELECT 2
+        """;
+    List<string> parts = Migrations::statementsOf(text, backslashes: false);
+    assertEquals(5, parts.length());
+    assertEquals("INSERT INTO a VALUES (1)", parts.get(1));
+    assertEquals(true, parts.get(2).startsWith("CREATE TEMP") && parts.get(2).endsWith("END"));
+    assertEquals("SELECT 2", parts.get(4));
+}
+
+@Test
 fn aQueryGrows(): void {
     Query q = new Query("SELECT * FROM products");
     assertEquals("SELECT * FROM products", q.sql().text());

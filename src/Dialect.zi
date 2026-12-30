@@ -1,4 +1,4 @@
-import Std.Db.{Queryable, Sql};
+import Std.Db.Queryable;
 
 // What differs between databases. A new kind of database is a new class here and a line in of.
 interface Dialect {
@@ -8,14 +8,18 @@ interface Dialect {
     fn emptyInsert(): string;
     // The table's columns in order; none when there is no such table.
     fn columnsOf(Queryable db, string table): Result<List<TableColumn>, Error>;
-    // Keeps other programs out of the migrations while this one runs them, and lets them in again.
+    // Keeps other programs out of the migrations while this one runs them, and lets them in again; worked says whether all of
+    // them ran.
     fn lock(Queryable db): Result<void, Error>;
-    fn unlock(Queryable db): Result<void, Error>;
+    fn unlock(Queryable db, bool worked): Result<void, Error>;
+    // Whether a text can have \' in it and # begins a comment, as in MySQL.
+    fn hasBackslashes(): bool;
 }
 
 class Dialects {
     public static fn of(string kind): Dialect {
         if (kind == "mysql") return new MySqlDialect();
+        if (kind == "sqlite") return new SqliteDialect();
         if (kind == "") Panic::fail("the package orm cannot tell which database this is: its driver does not say (update it: zi update)");
         Panic::fail("the package orm does not know the database '" + kind + "' yet");
     }

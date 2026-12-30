@@ -1,7 +1,8 @@
 // A column as the database describes it.
 class TableColumn {
     public string name;
-    // The Ziro type its values fit: int, float, bool, string, Bytes, decimal, Date or DateTime.
+    // The Ziro type its values fit: int, float, bool, string, Bytes, decimal, Date or DateTime; or text, which is
+    // SQLite's for a string and all it has no type for.
     public string type;
     // As the database writes it: varchar(100).
     public string nativeType;

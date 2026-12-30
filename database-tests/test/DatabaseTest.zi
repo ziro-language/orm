@@ -1,12 +1,13 @@
-import Orm.{BelongsTo, ClassWriter, Column, Generated, HasMany, HasOne, ManyToMany, Migrations, NotStored, Page, Selection, Table, TableName};
 import Mysql.MySql;
-import Std.Db.{Db, NotFound, Tx};
+import Orm.{BelongsTo, ClassWriter, Column, Generated, HasMany, HasOne, ManyToMany, Migrations, NotStored, Page, Selection, Table, TableName};
+import Sqlite.Sqlite;
+import Std.Db.{Db, NotFound};
 import Std.Io.{Directory, File, Path};
 import Std.Process.Process;
 import Std.Test.{assert, assertEquals, fail};
 import Std.Time.{Date, DateTime};
 
-// These need a server: MYSQL_URL names a database of its own for them. Without it they pass without doing anything.
+// They run on SQLite, and on MySQL too when MYSQL_URL names a database of its own for them.
 
 enum Status: int { OPEN = 1, SENT = 2 }
 
@@ -61,8 +62,8 @@ class Wrong { public int id = 0; public string mail = ""; public int name = 0; p
 @TableName("orm_nowhere")
 class Nowhere { public int id = 0; }
 
-fn schema(): string {
-    return """
+fn schema(bool sqlite): string {
+    string text = """
         CREATE TABLE orm_countries (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50) NOT NULL);
         CREATE TABLE orm_customers (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50) NOT NULL, mail VARCHAR(80) NOT NULL, country_id INT NULL,
             active TINYINT(1) NOT NULL DEFAULT 1, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);
@@ -79,27 +80,36 @@ fn schema(): string {
         INSERT INTO orm_pairs (order_id, product_id) VALUES (1, 1), (1, 2), (2, 2), (3, 3);
         INSERT INTO orm_staff (name, manager_id) VALUES ('Chief', NULL), ('Lead', 1), ('New', 2);
         """;
+    return sqlite ? text.replace("INT AUTO_INCREMENT PRIMARY KEY", "INTEGER PRIMARY KEY") : text;
 }
 
 fn clear(Db db): Result<void> {
+    // That one is new each time.
+    if (db.kind() == "sqlite") return Ok();
     try db.execute("DROP TABLE IF EXISTS migrations, orm_countries, orm_customers, orm_profiles, orm_orders, orm_products, orm_pairs, orm_staff, orm_extra");
     return Ok();
 }
 
 fn withShop(fn(Db): Result<void> body): Result<void> {
+    foreach (["", "-wal", "-shm"] as end) { if (File::exists("/tmp/zi-orm-test.db" + end)) try File::delete("/tmp/zi-orm-test.db" + end); }
+    try inShop(try Sqlite::open("/tmp/zi-orm-test.db"), body);
     string? url = Process::env("MYSQL_URL");
-    if (url == null) return Ok();
-    Db db = try MySql::open(url, maxConnections: 3);
+    if (url != null) try inShop(try MySql::open(url, maxConnections: 3), body);
+    return Ok();
+}
+
+fn inShop(Db db, fn(Db): Result<void> body): Result<void> {
     if (Process::env("ORM_LOG") != null) db.logQueries();
     string folder = "/tmp/zi-orm-test";
     if (Directory::exists(folder)) try Directory::remove(folder, recursive: true);
     try Directory::make(folder);
-    try File::writeText(Path::join(folder, "001_shop.sql"), schema());
+    try File::writeText(Path::join(folder, "001_shop.sql"), schema(db.kind() == "sqlite"));
     try clear(db);
     assertEquals("001_shop.sql", (try Migrations::run(db, folder)).get(0));
     assertEquals(0, (try Migrations::run(db, folder)).length());
     Result<void> done = body(db);
     try clear(db);
+    db.close();
     return done;
 }
 
@@ -304,6 +314,77 @@ fn aFailedMigrationSaysWhere(): Result<void> {
             Ok(ran) => { fail("ran"); }
             Err(e) => { assert(e.message().startsWith("migration 10_later.sql, statement 3: ")); }
         }
+        return Ok();
+    });
+}
+
+@Test
+fn aTableIsMadeAnewWithoutLosingRows(): Result<void> {
+    return withShop(fn(db) {
+        if (db.kind() != "sqlite") return Ok();
+        string folder = "/tmp/zi-orm-test";
+        try File::writeText(folder + "/002_shelves.sql", """
+            CREATE TABLE shelves (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+            CREATE TABLE books (id INTEGER PRIMARY KEY, shelf_id INT NOT NULL REFERENCES shelves (id) ON DELETE CASCADE);
+            INSERT INTO shelves VALUES (1, 'left'), (2, 'right'); INSERT INTO books VALUES (1, 1), (2, 2), (3, 2);
+            CREATE TRIGGER no_name AFTER INSERT ON shelves WHEN NEW.name = '' BEGIN
+                UPDATE shelves SET name = 'shelf ' || NEW.id WHERE id = NEW.id;
+                DELETE FROM books WHERE shelf_id = NEW.id;
+            END;
+            INSERT INTO shelves (name) VALUES ('');
+            """);
+        // SQLite changes a column by making the table anew.
+        try File::writeText(folder + "/003_longer.sql", """
+            CREATE TABLE longer (id INTEGER PRIMARY KEY, name TEXT NOT NULL, height REAL);
+            INSERT INTO longer (id, name) SELECT id, name FROM shelves; DROP TABLE shelves; ALTER TABLE longer RENAME TO shelves;
+            """);
+        assertEquals(2, (try Migrations::run(db, folder)).length());
+        assertEquals(3, (try db.query("SELECT * FROM books")).length());
+        assertEquals("shelf 3", (try db.query("SELECT name FROM shelves WHERE id = 3")).all().get(0).at(0).toString());
+        // One that leaves rows pointing at nothing is undone, and foreign keys are checked again.
+        try File::writeText(folder + "/004_less.sql", "CREATE TABLE extra (id INT); DELETE FROM shelves WHERE id = 2;");
+        match (Migrations::run(db, folder)) {
+            Ok(ran) => { fail("ran"); }
+            Err(e) => { assertEquals("after these migrations the row in 'shelves' that row 2 of 'books' points to no longer exists, so none of them was kept", e.message()); }
+        }
+        assertEquals(0, (try db.query("SELECT * FROM sqlite_master WHERE name = 'extra'")).length());
+        foreach (0..5 as i) {
+            match (db.execute("INSERT INTO books VALUES (9, 77)")) { Ok(done) => { fail("stored"); } Err(e) => { assert(e.message().startsWith("FOREIGN KEY")); } }
+        }
+        return Ok();
+    });
+}
+
+@TableName("orm_texts")
+class Texts {
+    public int id = 0;
+    public var decimal price = 0;
+    public var Date day = new Date(2026, 1, 1);
+    public var DateTime at = DateTime::fromTimestamp(0);
+    public var string? note;
+}
+
+@Test
+fn textColumnsHoldWhatSqliteHasNoTypeFor(): Result<void> {
+    return withShop(fn(db) {
+        if (db.kind() != "sqlite") return Ok();
+        try db.execute("CREATE TABLE orm_texts (id INTEGER PRIMARY KEY, price TEXT NOT NULL, day TEXT NOT NULL, at TEXT NOT NULL, note VARCHAR(20))");
+        Table<Texts> texts = new Table<Texts>(db);
+        try texts.check();
+        Texts t = new Texts();
+        t.price = 19.90;
+        t.day = new Date(2026, 12, 30);
+        t.at = DateTime::fromTimestamp(1766563200);
+        try texts.save(t);
+        Texts back = try texts.findOrFail(1);
+        assertEquals("19.90", back.price.toString());
+        assert(back.day == t.day && back.at.isSame(t.at));
+        assertEquals("public class OrmTexts {\n    public int id = 0;\n    public var string price = \"\";\n    public var string day = \"\";\n    public var string at = \"\";\n    public var string? note;\n}\n",
+            try ClassWriter::write(db, "orm_texts", "OrmTexts"));
+        // INT PRIMARY KEY is not counted by SQLite: the row would get no key.
+        try db.execute("DROP TABLE orm_texts");
+        try db.execute("CREATE TABLE orm_texts (id INT PRIMARY KEY, price TEXT NOT NULL, day TEXT NOT NULL, at TEXT NOT NULL, note TEXT)");
+        match (texts.check()) { Ok => { fail("no problem"); } Err(e) => { assert(e.message().contains("the field id (int) cannot be null, and the column 'id' (int) can")); } }
         return Ok();
     });
 }

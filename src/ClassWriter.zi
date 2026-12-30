@@ -16,16 +16,17 @@ public class ClassWriter {
         List<string> lines = [];
         if (Names::snake(name) != table) ClassWriter::once(labels, "TableName");
         foreach (columns as c) {
+            string type = c.type == "text" ? "string" : c.type;
             string field = ClassWriter::fieldOf(c.name);
             var string line = "    ";
             if (c.isKey && field != "id") { line = line + "@Key "; ClassWriter::once(labels, "Key"); }
             if (c.generated) { line = line + "@Generated "; ClassWriter::once(labels, "Generated"); }
             if (Names::snake(field) != c.name) { line = line + "@Column(\"" + c.name + "\") "; ClassWriter::once(labels, "Column"); }
-            if (c.type == "Date" || c.type == "DateTime") ClassWriter::once(times, c.type);
+            if (type == "Date" || type == "DateTime") ClassWriter::once(times, type);
             line = line + "public ";
             if (!c.isKey && !c.generated) line = line + "var ";
-            if (c.nullable || c.generated) line = line + c.type + "? " + field + ";";
-            else line = line + c.type + " " + field + " = " + ClassWriter::startOf(c.type) + ";";
+            if (c.nullable || c.generated) line = line + type + "? " + field + ";";
+            else line = line + type + " " + field + " = " + ClassWriter::startOf(type) + ";";
             lines.push(line);
         }
         var string out = "";

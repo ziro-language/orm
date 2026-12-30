@@ -4,10 +4,10 @@ Rows of your tables as objects of your classes, for [Ziro](https://github.com/zi
 
 ```
 zi add orm
-zi add mysql
+zi add mysql     # or: zi add sqlite
 ```
 
-It works with every database whose driver it knows. Today that is `mysql`, for MySQL and MariaDB.
+It works with the databases of the packages `mysql` (MySQL and MariaDB) and `sqlite`.
 
 ```zi
 import Mysql.MySql;
@@ -180,7 +180,11 @@ The database leads: nothing changes a table unless you write the SQL.
 foreach (try Migrations::run(db) as name) Console::printLine("ran " + name);
 ```
 
-Several programs can start at once: one runs the files while the others wait. MySQL cannot undo a `CREATE` or `ALTER`, so when a statement fails, those before it in the file have happened; the error names the statement. Triggers and procedures, whose bodies contain `;`, do not work in these files.
+`pack = ["migrations"]` in `zi.toml` puts the files into the program that `zi build` makes, so that it needs no folder beside it.
+
+Several programs can start at once: one runs the files while the others wait. MySQL cannot undo a `CREATE` or `ALTER`, so when a statement fails, those before it in the file have happened; the error names the statement. MySQL's triggers and procedures, whose bodies contain `;`, do not work in these files; SQLite's triggers do.
+
+With SQLite, a run that fails is undone as a whole. Foreign keys are not checked while the files run, because SQLite changes a column by making the table anew, but at the end every row must point to one that exists. Two things to know when you write tables for it: the key is `id INTEGER PRIMARY KEY`, with exactly these words, and prices are best kept in a `TEXT` column (see the README of `sqlite`).
 
 **A class from a table** that exists, to paste into a file:
 
@@ -202,7 +206,7 @@ cd database-tests
 MYSQL_URL=mysql://app:secret@127.0.0.1:3306/test zi test
 ```
 
-The second makes and drops tables whose names start with `orm_`, and one named `migrations`, so give it a database of its own.
+The second runs on SQLite, and on MySQL when `MYSQL_URL` is there. It makes and drops tables whose names start with `orm_`, and one named `migrations`, so give it a database of its own.
 
 ## Licence
 

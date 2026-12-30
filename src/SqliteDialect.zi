@@ -1,0 +1,75 @@
+import Std.Db.{Queryable, Rows};
+
+class SqliteDialect implements Dialect {
+    // The rows that pointed at nothing before the migrations began; those are not their doing.
+    var Set<string> astray = new Set<string>();
+
+    public constructor() { }
+
+    // In "name" SQLite takes a name it does not know for a text; in `name` it says so.
+    public fn quote(string name): string { return "`" + name.replace("`", "``") + "`"; }
+
+    public fn emptyInsert(): string { return " DEFAULT VALUES"; }
+
+    public fn columnsOf(Queryable db, string table): Result<List<TableColumn>, Error> {
+        Rows rows = try db.query("SELECT name, type, \"notnull\" AS needed, dflt_value AS preset, pk, hidden FROM pragma_table_xinfo(${table}) ORDER BY cid");
+        var int keys = 0;
+        foreach (rows.all() as row) { if ((row.get("pk").asInt() ?? 0) > 0) keys++; }
+        List<TableColumn> out = [];
+        foreach (rows.all() as row) {
+            string native = row.get("type").toString();
+            string preset = row.get("preset").toString().toLower();
+            bool isKey = (row.get("pk").asInt() ?? 0) > 0;
+            // INTEGER PRIMARY KEY, and only written so, is the number SQLite counts itself.
+            bool counted = isKey && keys == 1 && native.toUpper() == "INTEGER";
+            bool now = preset.startsWith("current_") || preset.contains("'now") || (row.get("hidden").asInt() ?? 0) > 1;
+            out.push(new TableColumn(row.get("name").toString(), SqliteDialect::typeOf(native.toUpper()), native.toLower(),
+                (row.get("needed").asInt() ?? 0) == 0 && !counted, !row.get("preset").isNull() || counted || now, now, isKey));
+        }
+        return Ok(out);
+    }
+
+    // As the driver reads them. "text" is a column for text, in which decimals and dates can be, too.
+    static fn typeOf(string native): string {
+        if (native.startsWith("BOOL") || native == "TINYINT(1)") return "bool";
+        if (native.startsWith("DATETIME") || native.startsWith("TIMESTAMP")) return "DateTime";
+        if (native == "DATE") return "Date";
+        if (native.contains("INT")) return "int";
+        if (native.contains("CHAR") || native.contains("CLOB") || native.contains("TEXT")) return "text";
+        if (native.startsWith("DEC") || native.startsWith("NUMERIC")) return "decimal";
+        if (native.contains("REAL") || native.contains("FLOA") || native.contains("DOUB")) return "float";
+        if (native.contains("BLOB")) return "Bytes";
+        return "text";
+    }
+
+    public fn hasBackslashes(): bool { return false; }
+
+    // The transaction has the only turn to write already. It begins anew without foreign keys: a table is changed by making
+    // another one and dropping the old one, and with foreign keys on, that deletes the rows of other tables that point to it.
+    public fn lock(Queryable db): Result<void, Error> {
+        try db.execute("COMMIT");
+        try db.execute("PRAGMA foreign_keys = OFF");
+        try db.execute("BEGIN IMMEDIATE");
+        this.astray = try SqliteDialect::loose(db);
+        return Ok();
+    }
+
+    public fn unlock(Queryable db, bool worked): Result<void, Error> {
+        var string wrong = "";
+        if (worked) { foreach ((try SqliteDialect::loose(db)).toList() as row) { if (wrong == "" && !this.astray.has(row)) wrong = row; } }
+        if (worked && wrong == "") try db.execute("COMMIT");
+        else try db.execute("ROLLBACK");
+        try db.execute("PRAGMA foreign_keys = ON");
+        // The one that Migrations.run ends.
+        try db.execute("BEGIN");
+        if (wrong != "") return Err(new OrmError("after these migrations ${wrong} no longer exists, so none of them was kept"));
+        return Ok();
+    }
+
+    // Each row whose foreign key points at nothing.
+    static fn loose(Queryable db): Result<Set<string>, Error> {
+        Set<string> out = new Set<string>();
+        foreach ((try db.query("PRAGMA foreign_key_check")).all() as row) out.add("the row in '${row.at(2)}' that row ${row.at(1)} of '${row.at(0)}' points to");
+        return Ok(out);
+    }
+}

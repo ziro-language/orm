@@ -1,8 +1,8 @@
-import Std.Db.{Queryable, Row, Rows, Sql};
+import Std.Db.{Queryable, Rows};
 
 // MySQL and MariaDB.
 class MySqlDialect implements Dialect {
-    public constructor() {}
+    public constructor() { }
 
     public fn quote(string name): string { return "`" + name.replace("`", "``") + "`"; }
 
@@ -42,13 +42,15 @@ class MySqlDialect implements Dialect {
         return "string";
     }
 
+    public fn hasBackslashes(): bool { return true; }
+
     public fn lock(Queryable db): Result<void, Error> {
         Rows rows = try db.query("SELECT GET_LOCK('ziro_orm_migrations', 60) AS got");
         if (rows.all().get(0).get("got").toString() != "1") return Err(new OrmError("another program has been running the migrations for a minute"));
         return Ok();
     }
 
-    public fn unlock(Queryable db): Result<void, Error> {
+    public fn unlock(Queryable db, bool worked): Result<void, Error> {
         try db.query("SELECT RELEASE_LOCK('ziro_orm_migrations')");
         return Ok();
     }

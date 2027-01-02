@@ -4,10 +4,10 @@ Rows of your tables as objects of your classes, for [Ziro](https://github.com/zi
 
 ```
 zi add orm
-zi add mysql     # or: zi add sqlite
+zi add mysql     # or: zi add sqlite, zi add postgres
 ```
 
-It works with the databases of the packages `mysql` (MySQL and MariaDB) and `sqlite`.
+It works with the databases of the packages `mysql` (MySQL and MariaDB), `sqlite` and `postgres`.
 
 ```zi
 import Mysql.MySql;
@@ -182,9 +182,11 @@ foreach (try Migrations::run(db) as name) Console::printLine("ran " + name);
 
 `pack = ["migrations"]` in `zi.toml` puts the files into the program that `zi build` makes, so that it needs no folder beside it.
 
-Several programs can start at once: one runs the files while the others wait. MySQL cannot undo a `CREATE` or `ALTER`, so when a statement fails, those before it in the file have happened; the error names the statement. MySQL's triggers and procedures, whose bodies contain `;`, do not work in these files; SQLite's triggers do.
+Several programs can start at once: one runs the files while the others wait. MySQL cannot undo a `CREATE` or `ALTER`, so when a statement fails, those before it in the file have happened; the error names the statement. MySQL's triggers and procedures, whose bodies contain `;`, do not work in these files; SQLite's triggers and PostgreSQL's functions do.
 
-With SQLite, a run that fails is undone as a whole. Foreign keys are not checked while the files run, because SQLite changes a column by making the table anew, but at the end every row must point to one that exists. Two things to know when you write tables for it: the key is `id INTEGER PRIMARY KEY`, with exactly these words, and prices are best kept in a `TEXT` column (see the README of `sqlite`).
+With SQLite and PostgreSQL, a run that fails is undone as a whole.
+
+In SQLite, foreign keys are not checked while the files run, because it changes a column by making the table anew, but at the end every row must point to one that exists. Two things to know when you write tables for it: the key is `id INTEGER PRIMARY KEY`, with exactly these words, and prices are best kept in a `TEXT` column (see the README of `sqlite`).
 
 **A class from a table** that exists, to paste into a file:
 
@@ -203,10 +205,10 @@ try customers.check();
 ```
 zi test
 cd database-tests
-MYSQL_URL=mysql://app:secret@127.0.0.1:3306/test zi test
+MYSQL_URL=mysql://app:secret@127.0.0.1:3306/test POSTGRES_URL=postgres://app:secret@127.0.0.1:5432/test zi test
 ```
 
-The second runs on SQLite, and on MySQL when `MYSQL_URL` is there. It makes and drops tables whose names start with `orm_`, and one named `migrations`, so give it a database of its own.
+The second runs on SQLite, and on MySQL and PostgreSQL when `MYSQL_URL` and `POSTGRES_URL` are there. It makes and drops tables whose names start with `orm_`, and one named `migrations`, so give it a database of its own.
 
 ## Licence
 

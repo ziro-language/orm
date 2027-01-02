@@ -14,12 +14,17 @@ interface Dialect {
     fn unlock(Queryable db, bool worked): Result<void, Error>;
     // Whether a text can have \' in it and # begins a comment, as in MySQL.
     fn hasBackslashes(): bool;
+    // Whether $$ ... $$ holds a text, such as the body of a function, as in PostgreSQL.
+    fn hasDollars(): bool;
+    // Whether an INSERT itself says which key the database counted, with RETURNING.
+    fn returnsKeys(): bool;
 }
 
 class Dialects {
     public static fn of(string kind): Dialect {
         if (kind == "mysql") return new MySqlDialect();
         if (kind == "sqlite") return new SqliteDialect();
+        if (kind == "postgresql") return new PostgresDialect();
         if (kind == "") Panic::fail("the package orm cannot tell which database this is: its driver does not say (update it: zi update)");
         Panic::fail("the package orm does not know the database '" + kind + "' yet");
     }

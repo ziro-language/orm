@@ -5,5 +5,6 @@ version = "0.1.0"
 
 [dependencies]
 orm = { path = "..", allow = ["files"] }
-sqlite = { git = "https://github.com/ziro-language/sqlite", version = "0.1.0", allow = ["native"] }
+sqlite = { git = "https://github.com/ziro-language/sqlite", version = "0.1.1", allow = ["native"] }
 mysql = { git = "https://github.com/ziro-language/mysql", version = "0.3.0", allow = ["network", "files"] }
+postgres = { git = "https://github.com/ziro-language/postgres", version = "0.1.0", allow = ["network", "files"] }

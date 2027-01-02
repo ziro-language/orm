@@ -1,0 +1,63 @@
+import Std.Db.{Queryable, Rows};
+
+class PostgresDialect implements Dialect {
+    public constructor() { }
+
+    public fn quote(string name): string { return "\"" + name.replace("\"", "\"\"") + "\""; }
+
+    public fn emptyInsert(): string { return " DEFAULT VALUES"; }
+
+    public fn columnsOf(Queryable db, string table): Result<List<TableColumn>, Error> {
+        string quoted = this.quote(table);
+        Rows rows = try db.query("""
+            SELECT a.attname::text AS name, t.typname::text AS type, t.typtype::text AS sort, format_type(a.atttypid, a.atttypmod) AS native,
+                   a.attnotnull AS needed, pg_get_expr(d.adbin, d.adrelid) AS preset, a.attidentity::text AS counted, a.attgenerated::text AS made,
+                   coalesce(a.attnum = ANY (k.conkey), false) AS keyed
+            FROM pg_attribute a
+            JOIN pg_type t ON t.oid = a.atttypid
+            LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+            LEFT JOIN pg_constraint k ON k.conrelid = a.attrelid AND k.contype = 'p'
+            WHERE a.attrelid = to_regclass(${quoted}) AND a.attnum > 0 AND NOT a.attisdropped
+            ORDER BY a.attnum
+            """);
+        List<TableColumn> out = [];
+        foreach (rows.all() as row) {
+            string preset = row.get("preset").toString().toLower();
+            bool now = row.get("made").toString() != "" || ["now()", "current_timestamp", "clock_timestamp()", "statement_timestamp()", "transaction_timestamp()", "localtimestamp"].contains(preset);
+            out.push(new TableColumn(row.get("name").toString(), PostgresDialect::typeOf(row.get("type").toString(), row.get("sort").toString()),
+                row.get("native").toString(), !(row.get("needed").asBool() ?? false), !row.get("preset").isNull() || row.get("counted").toString() != "" || now, now,
+                row.get("keyed").asBool() ?? false));
+        }
+        return Ok(out);
+    }
+
+    // As the driver reads them: what it has no type for, an enum or a list included, is a text.
+    static fn typeOf(string type, string sort): string {
+        if (sort != "b") return "string";
+        return match (type) {
+            "bool" => "bool",
+            "int2", "int4", "int8", "oid" => "int",
+            "float4", "float8" => "float",
+            "numeric" => "decimal",
+            "date" => "Date",
+            "timestamp", "timestamptz" => "DateTime",
+            "bytea" => "Bytes",
+            _ => "string",
+        };
+    }
+
+    public fn hasBackslashes(): bool { return false; }
+
+    public fn hasDollars(): bool { return true; }
+
+    public fn returnsKeys(): bool { return true; }
+
+    // Held until the transaction ends, whichever way.
+    public fn lock(Queryable db): Result<void, Error> {
+        try db.query("SELECT pg_advisory_xact_lock(7882639284)");
+        return Ok();
+    }
+
+    // The transaction itself undoes all of a run that failed.
+    public fn unlock(Queryable db, bool worked): Result<void, Error> { return Ok(); }
+}

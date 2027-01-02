@@ -1,5 +1,5 @@
+import Std.Db.Row;
 import Std.Reflect.{Type, Value};
-import Std.Db.{Row, Sql};
 
 // How a class lies in its table, read from its fields and labels.
 class Shape {

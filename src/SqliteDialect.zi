@@ -44,6 +44,10 @@ class SqliteDialect implements Dialect {
 
     public fn hasBackslashes(): bool { return false; }
 
+    public fn hasDollars(): bool { return false; }
+
+    public fn returnsKeys(): bool { return false; }
+
     // The transaction has the only turn to write already. It begins anew without foreign keys: a table is changed by making
     // another one and dropping the old one, and with foreign keys on, that deletes the rows of other tables that point to it.
     public fn lock(Queryable db): Result<void, Error> {

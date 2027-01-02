@@ -1,5 +1,6 @@
 import Mysql.MySql;
 import Orm.{BelongsTo, ClassWriter, Column, Generated, HasMany, HasOne, ManyToMany, Migrations, NotStored, Page, Selection, Table, TableName};
+import Postgres.Postgres;
 import Sqlite.Sqlite;
 import Std.Db.{Db, NotFound};
 import Std.Io.{Directory, File, Path};
@@ -7,7 +8,7 @@ import Std.Process.Process;
 import Std.Test.{assert, assertEquals, fail};
 import Std.Time.{Date, DateTime};
 
-// They run on SQLite, and on MySQL too when MYSQL_URL names a database of its own for them.
+// They run on SQLite, and on MySQL and PostgreSQL too when MYSQL_URL and POSTGRES_URL name databases of their own for them.
 
 enum Status: int { OPEN = 1, SENT = 2 }
 
@@ -62,7 +63,7 @@ class Wrong { public int id = 0; public string mail = ""; public int name = 0; p
 @TableName("orm_nowhere")
 class Nowhere { public int id = 0; }
 
-fn schema(bool sqlite): string {
+fn schema(string kind): string {
     string text = """
         CREATE TABLE orm_countries (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50) NOT NULL);
         CREATE TABLE orm_customers (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50) NOT NULL, mail VARCHAR(80) NOT NULL, country_id INT NULL,
@@ -80,7 +81,8 @@ fn schema(bool sqlite): string {
         INSERT INTO orm_pairs (order_id, product_id) VALUES (1, 1), (1, 2), (2, 2), (3, 3);
         INSERT INTO orm_staff (name, manager_id) VALUES ('Chief', NULL), ('Lead', 1), ('New', 2);
         """;
-    return sqlite ? text.replace("INT AUTO_INCREMENT PRIMARY KEY", "INTEGER PRIMARY KEY") : text;
+    if (kind == "postgresql") return text.replace("INT AUTO_INCREMENT", "SERIAL").replace("TINYINT(1) NOT NULL DEFAULT 1", "BOOL NOT NULL DEFAULT true").replace("created_at TIMESTAMP", "created_at TIMESTAMPTZ");
+    return kind == "sqlite" ? text.replace("INT AUTO_INCREMENT PRIMARY KEY", "INTEGER PRIMARY KEY") : text;
 }
 
 fn clear(Db db): Result<void> {
@@ -95,6 +97,8 @@ fn withShop(fn(Db): Result<void> body): Result<void> {
     try inShop(try Sqlite::open("/tmp/zi-orm-test.db"), body);
     string? url = Process::env("MYSQL_URL");
     if (url != null) try inShop(try MySql::open(url, maxConnections: 3), body);
+    string? other = Process::env("POSTGRES_URL");
+    if (other != null) try inShop(try Postgres::open(other, maxConnections: 3), body);
     return Ok();
 }
 
@@ -103,7 +107,7 @@ fn inShop(Db db, fn(Db): Result<void> body): Result<void> {
     string folder = "/tmp/zi-orm-test";
     if (Directory::exists(folder)) try Directory::remove(folder, recursive: true);
     try Directory::make(folder);
-    try File::writeText(Path::join(folder, "001_shop.sql"), schema(db.kind() == "sqlite"));
+    try File::writeText(Path::join(folder, "001_shop.sql"), schema(db.kind()));
     try clear(db);
     assertEquals("001_shop.sql", (try Migrations::run(db, folder)).get(0));
     assertEquals(0, (try Migrations::run(db, folder)).length());
@@ -294,7 +298,7 @@ fn aClassIsCheckedAndWritten(): Result<void> {
                 List<string> lines = e.message().split("\n");
                 assertEquals(4, lines.length());
                 assertEquals("the class Test.Wrong does not match the table 'orm_customers':", lines.get(0));
-                assertEquals("  the field name (int) does not fit the column 'name' (varchar(50))", lines.get(1));
+                assertEquals("  the field name (int) does not fit the column 'name' (${db.kind() == "postgresql" ? "character varying" : "varchar"}(50))", lines.get(1));
                 assert(lines.get(2).startsWith("  the field countryId (int) cannot be null, and the column 'country_id'"));
                 assertEquals("  the field town (string) has no column 'town'", lines.get(3));
             }
@@ -385,6 +389,26 @@ fn textColumnsHoldWhatSqliteHasNoTypeFor(): Result<void> {
         try db.execute("DROP TABLE orm_texts");
         try db.execute("CREATE TABLE orm_texts (id INT PRIMARY KEY, price TEXT NOT NULL, day TEXT NOT NULL, at TEXT NOT NULL, note TEXT)");
         match (texts.check()) { Ok => { fail("no problem"); } Err(e) => { assert(e.message().contains("the field id (int) cannot be null, and the column 'id' (int) can")); } }
+        return Ok();
+    });
+}
+
+@Test
+fn postgresUndoesMigrationsAndKnowsFunctions(): Result<void> {
+    return withShop(fn(db) {
+        if (db.kind() != "postgresql") return Ok();
+        string folder = "/tmp/zi-orm-test";
+        try File::writeText(folder + "/002_touch.sql", """
+            CREATE FUNCTION orm_touch() RETURNS trigger AS \$\$ BEGIN NEW.name := NEW.name || ';'; RETURN NEW; END; \$\$ LANGUAGE plpgsql;
+            CREATE TRIGGER orm_touched BEFORE INSERT ON orm_products FOR EACH ROW EXECUTE FUNCTION orm_touch();
+            INSERT INTO orm_products (name) VALUES (E'it\\';s');
+            """);
+        assertEquals(1, (try Migrations::run(db, folder)).length());
+        assertEquals("it';s;", (try new Table<Product>(db).findOrFail(4)).name);
+        try File::writeText(folder + "/003_broken.sql", "CREATE TABLE orm_extra (id INT); SELEC;");
+        match (Migrations::run(db, folder)) { Ok(ran) => { fail("ran"); } Err(e) => { assert(e.message().startsWith("migration 003_broken.sql, statement 2: ")); } }
+        assertEquals(0, (try db.query("SELECT 1 FROM pg_tables WHERE tablename = 'orm_extra'")).length());
+        try db.execute("DROP FUNCTION orm_touch CASCADE");
         return Ok();
     });
 }

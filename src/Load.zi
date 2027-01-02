@@ -1,4 +1,4 @@
-import Std.Db.{Queryable, Row, Rows, Sql};
+import Std.Db.{Queryable, Rows, Sql};
 import Std.Reflect.{Field, Type, Value};
 
 // One load of a selection, without its types so that a list can hold several.

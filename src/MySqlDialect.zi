@@ -44,6 +44,10 @@ class MySqlDialect implements Dialect {
 
     public fn hasBackslashes(): bool { return true; }
 
+    public fn hasDollars(): bool { return false; }
+
+    public fn returnsKeys(): bool { return false; }
+
     public fn lock(Queryable db): Result<void, Error> {
         Rows rows = try db.query("SELECT GET_LOCK('ziro_orm_migrations', 60) AS got");
         if (rows.all().get(0).get("got").toString() != "1") return Err(new OrmError("another program has been running the migrations for a minute"));

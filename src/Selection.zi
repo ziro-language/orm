@@ -1,4 +1,4 @@
-import Std.Db.{Exec, NotFound, Queryable, Row, Rows, Sql};
+import Std.Db.{Exec, NotFound, Queryable, Rows, Sql};
 import Std.Reflect.Field;
 
 /// Rows of a table, chosen by conditions. Nothing is asked of the database until a method that gives a Result.

@@ -1,5 +1,5 @@
-import Std.Db.{Exec, NotFound, Queryable, Sql};
-import Std.Reflect.{Field, FieldInfo, Type, Value, ValueKind};
+import Std.Db.{Exec, NotFound, Queryable, Row, Sql};
+import Std.Reflect.{Field, Type, Value, ValueKind};
 
 /// The rows of one table as objects of a class. Each method's comment shows the SQL it runs; db.logQueries() writes
 /// every statement as it runs.
@@ -84,9 +84,15 @@ public class Table<T> {
         Sql q = Sql::raw("INSERT INTO " + this.shape.quoted);
         if (columns.length() == 0) q.append(Sql::raw(this.dialect.emptyInsert()));
         else q.append(Sql::raw(" (" + String::join(columns, ", ") + ") VALUES (")).append("${written})");
+        Map<string, Value> key = new Map<string, Value>();
+        if (counted && this.dialect.returnsKeys()) {
+            Row? row = (try this.db.query(q.append(Sql::raw(" RETURNING " + this.dialect.quote(this.shape.key.column))))).first();
+            if (row == null) return Ok();
+            key.set(this.shape.key.field, row.at(0));
+            return Type::assign<T>(object, key);
+        }
         Exec done = try this.db.execute(q);
         if (counted && done.lastInsertId != 0) {
-            Map<string, Value> key = new Map<string, Value>();
             key.set(this.shape.key.field, Value::int(done.lastInsertId));
             return Type::assign<T>(object, key);
         }

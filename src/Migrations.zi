@@ -11,8 +11,8 @@ public class Migrations {
     /// foreach (try Migrations::run(db) as name) Console::printLine("ran " + name);
     /// ```
     ///
-    /// A file may hold several statements, each ended by ";". When one fails, the error says which one it was. SQLite then
-    /// undoes all of this run; MySQL cannot undo a CREATE or ALTER, so there the statements before it have happened.
+    /// A file may hold several statements, each ended by ";". When one fails, the error says which one it was. SQLite and
+    /// PostgreSQL then undo all of this run; MySQL cannot undo a CREATE or ALTER, so there the statements before it have happened.
     public static fn run(Db db, string folder = "migrations"): Result<List<string>> {
         List<string> files = try Migrations::filesIn(folder);
         List<string> ran = [];
@@ -20,7 +20,7 @@ public class Migrations {
         try db.transaction(fn(Tx tx) {
             Dialect dialect = Dialects::of(tx.kind());
             try dialect.lock(tx);
-            Result<void, Error> result = Migrations::runNew(tx, folder, files, ran, dialect.hasBackslashes());
+            Result<void, Error> result = Migrations::runNew(tx, folder, files, ran, dialect.hasBackslashes(), dialect.hasDollars());
             match (result) {
                 Ok => { return dialect.unlock(tx, true); }
                 Err(e) => {
@@ -32,7 +32,7 @@ public class Migrations {
         return Ok(ran);
     }
 
-    static fn runNew(Queryable db, string folder, List<string> files, List<string> ran, bool backslashes): Result<void, Error> {
+    static fn runNew(Queryable db, string folder, List<string> files, List<string> ran, bool backslashes, bool dollars): Result<void, Error> {
         try db.execute("CREATE TABLE IF NOT EXISTS migrations (name VARCHAR(200) PRIMARY KEY, ran_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
         Set<string> known = new Set<string>();
         Rows rows = try db.query("SELECT name FROM migrations");
@@ -40,7 +40,7 @@ public class Migrations {
         foreach (files as name) {
             if (known.has(name)) continue;
             string text = try (try Packed::read(Path::join(folder, name))).toString();
-            foreach (Migrations::statementsOf(text, backslashes) as i => statement) {
+            foreach (Migrations::statementsOf(text, backslashes, dollars) as i => statement) {
                 match (db.execute(Sql::raw(statement))) {
                     Ok(done) => { }
                     Err(e) => { return Err(new OrmError("migration " + name + ", statement " + (i + 1).toString() + ": " + e.message())); }
@@ -79,8 +79,8 @@ public class Migrations {
     }
 
     // The statements of a file: split at each ; that is in no text, quoted name or comment, nor in the body of a trigger, which
-    // ends with "; END ;". backslashes: see Dialect.
-    internal static fn statementsOf(string text, bool backslashes = true): List<string> {
+    // ends with "; END ;". backslashes and dollars: see Dialect.
+    internal static fn statementsOf(string text, bool backslashes = true, bool dollars = false): List<string> {
         List<string> out = [];
         var int start = 0;
         var int i = 0;
@@ -100,16 +100,24 @@ public class Migrations {
                 i += 2;
                 while (i < end && !(text.byteAt(i) == 42 && i + 1 < end && text.byteAt(i + 1) == 47)) i++;
                 i += 2;
+            } else if (dollars && c == 36 && Migrations::tagAt(text, i) != "") {
+                string tag = Migrations::tagAt(text, i);
+                int close = text.byteIndexOf(tag, i + tag.byteLength());
+                holds = true;
+                last = "";
+                i = close < 0 ? end : close + tag.byteLength();
             } else if (c == 39 || c == 34 || c == 96) {
+                // E'it\'s' has \' in PostgreSQL too.
+                bool escapes = backslashes || (dollars && c == 39 && i > 0 && (text.byteAt(i - 1) == 69 || text.byteAt(i - 1) == 101) && (i < 2 || !Migrations::isPart(text.byteAt(i - 2))));
                 holds = true;
                 last = "";
                 i++;
                 while (i < end && text.byteAt(i) != c) {
-                    if (backslashes && text.byteAt(i) == 92 && c != 96) i++;
+                    if (escapes && text.byteAt(i) == 92 && c != 96) i++;
                     i++;
                 }
                 i++;
-            } else if (c == 59 && !backslashes && Migrations::isTrigger(head) && last != "; END") {
+            } else if (c == 59 && !backslashes && !dollars && Migrations::isTrigger(head) && last != "; END") {
                 last = ";";
                 i++;
             } else if (c == 59) {
@@ -136,6 +144,15 @@ public class Migrations {
         }
         if (holds) out.push(text.byteSlice(start, end).trim());
         return out;
+    }
+
+    // $$ or $name$ when one begins there.
+    static fn tagAt(string text, int at): string {
+        if (at > 0 && Migrations::isPart(text.byteAt(at - 1))) return "";
+        var int i = at + 1;
+        while (i < text.byteLength() && Migrations::isPart(text.byteAt(i))) i++;
+        bool isTag = i < text.byteLength() && text.byteAt(i) == 36 && !(text.byteAt(at + 1) >= 48 && text.byteAt(at + 1) <= 57);
+        return isTag ? text.byteSlice(at, i + 1) : "";
     }
 
     static fn isTrigger(string head): bool {
